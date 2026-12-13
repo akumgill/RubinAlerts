@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional, Tuple, List
 
 import numpy as np
-from astropy.coordinates import SkyCoord, AltAz, get_sun
+from astropy.coordinates import SkyCoord, AltAz, get_sun, get_body
 from astropy.time import Time
 import astropy.units as u
 
@@ -185,6 +185,64 @@ def _get_airmass_grid(coord: SkyCoord, times, location) -> np.ndarray:
     return am
 
 
+def _moon_illum(time: Time) -> float:
+    """Illuminated fraction of the moon at ``time`` (from sun-moon elongation)."""
+    elong = get_sun(time).separation(get_body("moon", time)).radian
+    return float((1.0 - np.cos(elong)) / 2.0)
+
+
+_MOON_TRACK_CACHE: dict = {}
+
+
+def _moon_track(times, location):
+    """Topocentric moon (AltAz) over a time grid, cached per night grid.
+
+    Every target's window search uses the same 500-point grid, so the moon is
+    computed once per night rather than once per target."""
+    key = (round(float(times[0].jd), 7), round(float(times[-1].jd), 7),
+           len(times), str(location))
+    hit = _MOON_TRACK_CACHE.get(key)
+    if hit is None:
+        frame = AltAz(obstime=times, location=location)
+        moon = get_body("moon", times, location).transform_to(frame)
+        illum = _moon_illum(times[len(times) // 2])
+        if len(_MOON_TRACK_CACHE) > 8:
+            _MOON_TRACK_CACHE.clear()
+        hit = _MOON_TRACK_CACHE[key] = (frame, moon, illum)
+    return hit
+
+
+def _moon_ok_grid(coord: SkyCoord, times, location, config) -> np.ndarray:
+    """Boolean mask over ``times``: False where the moon rule refuses the target.
+
+    Refused = moon above the horizon AND at least config.moon_avoid_min_illum
+    lit AND closer than config.moon_min_sep_deg (topocentric: the moon's
+    parallax is ~1 deg, and mixing geocentric and ICRS frames gives nonsense).
+    """
+    min_sep = getattr(config, "moon_min_sep_deg", 0.0) if config else 0.0
+    if not min_sep or min_sep <= 0:
+        return np.ones(len(times), dtype=bool)
+    frame, moon, illum = _moon_track(times, location)
+    if illum < getattr(config, "moon_avoid_min_illum", 0.0):
+        return np.ones(len(times), dtype=bool)
+    sep = coord.transform_to(frame).separation(moon).deg
+    return ~((moon.alt.deg > 0) & (sep < min_sep))
+
+
+def _moon_ok(coord: SkyCoord, time: Time, config) -> bool:
+    """Slot-time moon check (scalar form of _moon_ok_grid)."""
+    min_sep = getattr(config, "moon_min_sep_deg", 0.0)
+    if not min_sep or min_sep <= 0:
+        return True
+    frame = AltAz(obstime=time, location=config.location)
+    moon = get_body("moon", time, config.location).transform_to(frame)
+    if moon.alt.deg <= 0:
+        return True
+    if _moon_illum(time) < getattr(config, "moon_avoid_min_illum", 0.0):
+        return True
+    return coord.transform_to(frame).separation(moon).deg >= min_sep
+
+
 def _airmass_bounds(t, config) -> tuple:
     """Effective (lo, hi) airmass bounds for scheduling ``t`` (stamped #5).
 
@@ -212,7 +270,7 @@ def _am_ok(t, am: float, config) -> bool:
 
 def _find_window(coord: SkyCoord, evening: Time, morning: Time,
                  location, max_airmass: float,
-                 min_airmass: float = 1.0) -> tuple:
+                 min_airmass: float = 1.0, config=None) -> tuple:
     """Find the observable window for a target.
 
     ``min_airmass``/``max_airmass`` bound the target's ALLOWED airmass band
@@ -232,6 +290,10 @@ def _find_window(coord: SkyCoord, evening: Time, morning: Time,
     am = _get_airmass_grid(coord, times, location)
 
     obs_mask = (am <= max_airmass) & (am >= min_airmass)
+    if config is not None:
+        # moon avoidance (config.moon_min_sep_deg); the slot loop re-checks
+        # with _moon_ok, so an envelope with a moon gap in it stays safe
+        obs_mask &= _moon_ok_grid(coord, times, location, config)
     if not np.any(obs_mask):
         return None, None, None, None
 
@@ -304,7 +366,7 @@ def compute_observability(targets: List[Target], evening: Time,
         am_lo, am_hi = _airmass_bounds(t, config)
         transit, min_am, ws, we = _find_window(
             t.coord, evening, morning, config.location,
-            max_airmass=am_hi, min_airmass=am_lo,
+            max_airmass=am_hi, min_airmass=am_lo, config=config,
         )
         if transit is None:
             # No window at all (never reaches the airmass limit). Even an
@@ -313,8 +375,18 @@ def compute_observability(targets: List[Target], evening: Time,
             # is not carried forward as observable.
             logger.debug("Not observable: %s", t.name)
             if dropped is not None:
-                dropped.append((t, f"never inside airmass {am_lo:.1f}-{am_hi:.1f} "
-                                   f"tonight"))
+                # airmass alone, or the moon? Say which — "too close to the
+                # moon" is worth knowing late in the night after moonset.
+                am_only = _find_window(t.coord, evening, morning,
+                                       config.location, max_airmass=am_hi,
+                                       min_airmass=am_lo)[0]
+                if am_only is not None:
+                    dropped.append((t, f"within {config.moon_min_sep_deg:.0f} "
+                                       f"deg of the moon whenever inside "
+                                       f"airmass {am_lo:.1f}-{am_hi:.1f}"))
+                else:
+                    dropped.append((t, f"never inside airmass "
+                                       f"{am_lo:.1f}-{am_hi:.1f} tonight"))
             continue
 
         t.transit_time = transit
@@ -758,20 +830,27 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         if start + dur > win_end:
             start = win_end - dur
 
-        # Slide forward past any already-reserved block it would overlap.
-        placed = False
-        for _ in range(len(reserved_blocks) + 1):
-            conflict = None
-            for (bs, be) in reserved_blocks:
-                if start < be and start + dur > bs:
-                    conflict = be
-                    break
-            if conflict is None:
-                placed = True
-                break
-            start = conflict  # slide to just after the conflicting block
+        # Place it at the free slot nearest the preferred start. Candidates
+        # are the preferred start, the window edges, and either side of every
+        # reserved block. Until 2026-12-13 this only slid FORWARD past a
+        # conflict, so a block reserved mid-window (the planner's own
+        # mid-night standard) pushed a short-window leg off the end of its
+        # window although the slot before the conflict was free — the Dec 15
+        # dry run lost WDFS0956-38's whole high-airmass leg that way.
+        def _free(s0):
+            return (s0 >= win_start and s0 + dur <= win_end
+                    and not any(s0 < be and s0 + dur > bs
+                                for (bs, be) in reserved_blocks))
+        preferred = start
+        cands = [preferred, win_start, win_end - dur]
+        for (bs, be) in reserved_blocks:
+            cands += [be, bs - dur]
+        free = [c for c in cands if _free(c)]
+        placed = bool(free)
+        if placed:
+            start = min(free, key=lambda c: abs((c - preferred).to(u.s).value))
 
-        if not placed or start < win_start or start + dur > win_end:
+        if not placed:
             logger.warning(
                 "MANDATORY target %s cannot fit its observable window tonight "
                 "(conflicts with another reserved block) — not scheduled",
@@ -879,6 +958,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             mid = current + dur / 2
             am = _get_airmass(t.coord, mid, config.location)
             if not _am_ok(t, am, config):
+                continue
+            if not _moon_ok(t.coord, mid, config):
                 continue
 
             # Slew score penalty (tie-breaker; the slew TIME is charged in
@@ -988,7 +1069,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                             and not _overlaps_reserved(current, extended_end)):
                         mid_ext = current + (extended_end - current) / 2
                         am_ext = _get_airmass(best.coord, mid_ext, config.location)
-                        if _am_ok(best, am_ext, config):
+                        if (_am_ok(best, am_ext, config)
+                                and _moon_ok(best.coord, mid_ext, config)):
                             dur = extended_end - current
 
             # Calculate exposure parameters

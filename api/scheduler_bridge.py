@@ -266,8 +266,15 @@ def preview_plan(service, date: str, moon: str = None,
             "tier": _tier_of(tgt, id_to_tier),
             "ra": round(tgt.ra_deg, 4), "dec": round(tgt.dec_deg, 4),
             "mag": None if not math.isfinite(tgt.mag) else round(tgt.mag, 1),
-            "exp_min": None if not math.isfinite(e.charged_minutes)
-                       else round(e.charged_minutes, 0),
+            # Shutter-open time. Every consumer (plan table, exports, the
+            # request package) splits this into sub-exposures, so it must not
+            # include the setup overhead: the charged figure did, and turned
+            # a 10-min LLAMAS exposure into 3x340 s on the Dec 15 sheet.
+            "exp_min": (round(e.n_exp * e.exp_sec / 60.0, 1)
+                        if e.exp_sec else None),
+            # Wall-clock the slot holds (exposure + setup + any gap-fill).
+            "slot_min": None if (e.start is None or e.end is None)
+                        else round((e.end - e.start).to_value("min"), 1),
             "airmass": None if not math.isfinite(e.airmass) else round(e.airmass, 2),
         })
 
@@ -282,7 +289,7 @@ def preview_plan(service, date: str, moon: str = None,
         overflow.append({
             "target": tgt.name, "program": tgt.program,
             "tier": _tier_of(tgt, id_to_tier),
-            "reason": "P0 guaranteed but not observable tonight (never reaches airmass limit)",
+            "reason": "P0 guaranteed but not observable tonight (never inside its airmass range, or always too near the moon)",
         })
     # Ruled out by tonight's sky before ranking (never inside the requested
     # airmass range, or too short a window). Without this the target would be

@@ -1,5 +1,51 @@
 # RubinAlerts Lab Notebook
 
+## 2026-12-13 — Dec 15 remote night: dry run, Rubin funnel diagnosis, ADC cap
+
+Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
+
+- **Run 2S11J45F**, full night Dec 15/16: 23:37-09:38 UT = 20:37-06:38 CLST.
+  NO support astronomer: we drive LLAMAS over FortiClient VPN + NoMachine,
+  TO on Zoom. LCO forms (Setup + Observing Plan) wanted >= 2 weeks ahead:
+  already late.
+- **Rubin is flowing** (Fink stats: 1.16M alerts, 19 nights since Nov 5)
+  but 0 reach candidates.csv. Cause: `sn_near_galaxy_candidate`, the only
+  Fink tag carrying Legacy DR8 host photo-z, has had no alerts since MJD
+  61233 (13 Jul); live tags have an empty photo-z column, so the
+  z<=max_z|hostless<=20.5 step drops all of them. Also `n_fetch=500` per tag
+  = newest 1-2 nights only (today: all COSMOS). 12 multi-night COSMOS objects
+  survive everything but z (one rising, ...927931987). Fix = date-range tag
+  query + own LS DR10 host photo-z lookup (Data Lab was down today).
+- **Dry run** (nights/dec15_r215/ut20261215): 52 candidates, 22 SNe scheduled,
+  379 min, all ZTF via Fink-ZTF. Defects: coordinate-key names in catalogue
+  and timeline; catalogue has 15 fields, LCO's spec has 16 (epoch); 5 of 22
+  are already spec-classified Ia (pool is thin); built-in bright standards,
+  not the WDFS ladder; no finder charts.
+- **ADC limit airmass 2.0 / elevation +30 deg** (LLAMAS cookbook): std
+  ladder capped -- `std_spread_max_airmass` 2.6->2.0, `std_high_airmass`
+  2.0->1.9, default bins 1.0-1.2,1.2-1.5,1.5-2.0.
+- **Fixed later the same day** (all found by staging the real plan locally,
+  `magnets-local` in the ROOT .claude/launch.json, port 8902, scratch DB,
+  login CfA-Stubbs / seed password):
+  - catalogue: 16 fields (epoch 2000.0 appended), names whitespace-free via
+    `obsfiles.catalog_name` (strips `@am...`), repeated standards listed once.
+  - finder charts: new `orchestrator/finders.py` (LS DR10 cutout -> DSS2
+    fallback; 34.5" IFU box, N/E, 30" bar). Off-footprint LS returns a FLAT
+    grey image, not an error -- test is pixel std, not mean.
+  - moon avoidance: `moon_min_sep_deg` 30 / `moon_avoid_min_illum` 0.10 in
+    the planner (topocentric AltAz separation; mixing ICRS and the GCRS moon
+    gives nonsense). Dec 15 drops akli, akzy, akqn.
+  - staging exposure: tabletop_night now uses the LLAMAS S/N ETC (10-min
+    floor binds to r=21.5), not the LDSS3C 45-min model column.
+  - mandatory standards take the free slot NEAREST the preferred start (old
+    forward-only slide pushed WDFS0956-38's high leg off the night).
+  - preview `exp_min` is now SHUTTER time (n_exp*exp_sec); it was the charged
+    slot (exp + 7 min setup), so the sheet asked 3x340 s for a 10-min
+    exposure and every export overstated time. `slot_min` carries the slot.
+  - Result: 17 SNe + 4 WDFS legs, 6.0 h, 01:12-08:03 UT, 3x200 s each.
+  454 tests pass. UNCOMMITTED. Akum: prod contents don't matter, so a
+  deploy wipe is fine; 64ffa91 (Nov 20 mock night) is still unpushed.
+
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 
 Yize circulated his LLAMAS plans for Sep 6/7 (first-half nights) plus the

@@ -76,11 +76,11 @@ calibrations_night:
     continuum reference for flux normalisation.
   - One arc lamp and one flat-field exposure after each spectroscopic sequence
   - >-
-    Spectrophotometric standard stars as listed in the timeline. Note that one
-    star is observed TWICE, at deliberately different airmasses; this is an
-    atmospheric extinction measurement and both visits are required for it to
-    yield anything. Please do not drop one of the pair if the night runs late
-    --- drop a science target instead.
+    Spectrophotometric standard stars as listed in the timeline. Each star is
+    observed TWICE, at deliberately different airmasses (the airmass range is
+    part of its timeline name); this is an atmospheric extinction measurement
+    and both visits are required for it to yield anything. Please do not drop
+    one of a pair if the night runs late --- drop a science target instead.
 
 timeline_intro: >-
   Listed in desired observing order. Please modify as necessary due to

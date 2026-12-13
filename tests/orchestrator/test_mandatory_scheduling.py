@@ -113,3 +113,34 @@ def test_mandatory_bypasses_moon_filter(monkeypatch):
     assert 'DARKMUST' in names           # override bypassed the moon filter
     assert 'DARKSKIP' not in names       # ordinary dark-only target excluded
     assert plan.unschedulable_mandatory == []
+
+
+def test_mandatory_takes_the_free_slot_before_a_conflict(monkeypatch):
+    """A short-window mandatory leg whose preferred slot collides with an
+    earlier reservation must take the free slot BEFORE the conflict when
+    sliding past it would leave its window. (Dec 15 dry run: the planner's
+    own mid-night standard sat mid-window and WDFS0956-38's whole
+    high-airmass leg was dropped.)"""
+    import orchestrator.planner as planner_mod
+    monkeypatch.setattr(planner_mod, '_get_airmass',
+                        lambda coord, time, location: 1.1)
+    evening, morning = calculate_twilight(DATE)
+    t0 = evening + 3 * u.hour
+
+    blocker = _windowed_target('BLOCKER', 20.0, -29.0, evening, morning,
+                               exp_min=20.0, mandatory=True)
+    blocker.transit_time = t0                      # reserved first, at t0
+    short = _windowed_target('SHORT', 24.0, -29.0, evening, morning,
+                             exp_min=20.0, mandatory=True)
+    short.window_start = t0 - 45 * u.minute
+    short.window_end = t0 + 30 * u.minute
+    short.window_hours = 1.25
+    short.transit_time = short.window_end          # best point at the edge
+
+    plan = create_schedule([blocker, short], evening, morning,
+                           moon_phase='dark')
+    assert plan.unschedulable_mandatory == []
+    e = next(e for e in plan.scheduled if e.target.name == 'SHORT')
+    b = next(e for e in plan.scheduled if e.target.name == 'BLOCKER')
+    assert e.end <= b.start                         # placed before the blocker
+    assert e.start >= short.window_start

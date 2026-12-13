@@ -6,10 +6,11 @@ column-for-column; the third is provisional:
 
   tcs_catalog   — Magellan TCS catalog, modeled on ref/march_obs_run/
                   catalog.cat (a genuine catalog from a real run):
-                  TAB-separated, 15 fields: index, name, RA HH:MM:SS.SS,
+                  TAB-separated, 16 fields: index, name, RA HH:MM:SS.SS,
                   Dec ±DD:MM:SS.SS, equinox 2000.0, pm 0.0 0.0, rotator
                   offset -62.5, mode HRZ, then two empty guide-star slots
-                  (00:00:00.0 +00:00:00 2000.0). NOTE: orchestrator/output.py's
+                  (00:00:00.0 +00:00:00 2000.0), and the epoch LCO's format
+                  page adds as field 16. NOTE: orchestrator/output.py's
                   older writer mixed tabs and spaces — the real file is
                   all-tab, which is what we emit here.
   plan_sheet    — the observer plan-sheet convention of
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 TCS_ROTATOR_OFFSET = "-62.5"
 TCS_ROTATOR_MODE = "HRZ"
 _TCS_GUIDE_SLOT = ("00:00:00.0", "+00:00:00", "2000.0")
+TCS_EPOCH = "2000.0"   # 16th field, LCO catalogue format
 
 
 def ra_hms(ra_deg: float) -> str:
@@ -85,13 +87,39 @@ def _pri_num(priority) -> str:
     return s[1:] if s.upper().startswith("P") and s[1:].isdigit() else s
 
 
+def catalog_name(name: str) -> str:
+    """The name a target carries in the TCS catalogue.
+
+    LCO's catalogue format forbids whitespace in object names, and TNS names
+    arrive as "AT 2026akwg"; the space is dropped ("AT2026akwg" is also how
+    TNS writes them in URLs). A standard's airmass-bin pseudo-target
+    ("WDFS0238-36@am1.0-1.2") is the same star at every leg, so the
+    catalogue carries the star's own name: that is what the observer finds in
+    the GUI, and the leg lives in the timeline, not the pointing list.
+    """
+    n = str(name).split("@am")[0]
+    return "".join(n.split())
+
+
 def tcs_catalog(rows: list[dict]) -> str:
-    """Magellan TCS catalog — column-for-column ref/march_obs_run/catalog.cat."""
-    lines = []
-    for i, r in enumerate(rows, 1):
-        fields = (str(i), str(r["name"]), ra_hms(r["ra"]), dec_dms(r["dec"]),
+    """Magellan TCS catalogue: LCO's 16-field format.
+
+    Fields 1-15 match ref/march_obs_run/catalog.cat (a catalogue from a real
+    run) column for column. LCO's current format page lists a 16th, the epoch
+    ("yyyy.y, or 0 if proper motion is zero"), which that older file omits;
+    we write 2000.0, valid whatever the proper motion. Names go through
+    catalog_name(), and a star that appears several times (one standard,
+    several airmass legs) is listed once.
+    """
+    lines, seen = [], set()
+    for r in rows:
+        name = catalog_name(r["name"])
+        if name in seen:
+            continue
+        seen.add(name)
+        fields = (str(len(seen)), name, ra_hms(r["ra"]), dec_dms(r["dec"]),
                   "2000.0", "0.0", "0.0", TCS_ROTATOR_OFFSET, TCS_ROTATOR_MODE,
-                  *_TCS_GUIDE_SLOT, *_TCS_GUIDE_SLOT)
+                  *_TCS_GUIDE_SLOT, *_TCS_GUIDE_SLOT, TCS_EPOCH)
         lines.append("\t".join(fields))
     return "\n".join(lines) + "\n"
 

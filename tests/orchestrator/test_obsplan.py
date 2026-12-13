@@ -25,10 +25,12 @@ def test_tcs_catalog_matches_real_row_column_for_column():
     ours = tcs_catalog([{"name": "LTT2415", "ra": LTT2415_RA,
                          "dec": LTT2415_DEC, "n_exp": 3, "exp_sec": 60}])
     fields = ours.strip().split("\t")
-    assert len(fields) == len(real) == 15
-    # column-for-column: everything but the running index must agree
-    assert fields[1:] == real[1:]
-    assert fields[0] == "1"                             # ours renumbers from 1
+    assert len(real) == 15 and len(fields) == 16
+    # column-for-column on the real file's 15; ours renumbers from 1 and
+    # appends the epoch that LCO's current format page lists as field 16
+    assert fields[1:15] == real[1:]
+    assert fields[0] == "1"
+    assert fields[15] == "2000.0"
 
 
 def test_tcs_catalog_numbering_and_shape():
@@ -38,9 +40,19 @@ def test_tcs_catalog_numbering_and_shape():
     assert [l.split("\t")[0] for l in lines] == ["1", "2", "3"]
     for l in lines:
         f = l.split("\t")
-        assert len(f) == 15
+        assert len(f) == 16
         assert f[4:9] == ["2000.0", "0.0", "0.0", "-62.5", "HRZ"]
         assert f[9:12] == f[12:15] == ["00:00:00.0", "+00:00:00", "2000.0"]
+        assert f[15] == "2000.0"
+
+
+def test_tcs_catalog_names_have_no_whitespace_and_standards_list_once():
+    rows = [{"name": "AT 2026akwg", "ra": 169.3, "dec": -3.0},
+            {"name": "WDFS0238-36@am1.0-1.2", "ra": 39.6, "dec": -36.0},
+            {"name": "WDFS0238-36@am1.5-2.0", "ra": 39.6, "dec": -36.0}]
+    lines = tcs_catalog(rows).strip().split("\n")
+    assert [l.split("\t")[1] for l in lines] == ["AT2026akwg", "WDFS0238-36"]
+    assert [l.split("\t")[0] for l in lines] == ["1", "2"]
 
 
 def test_plan_sheet_golden_line():
@@ -124,7 +136,7 @@ def test_obsplan_endpoint(client):
     # TCS catalog: 3 rows x 15 tab fields
     cat_lines = b["catalog_cat"].strip().split("\n")
     assert len(cat_lines) == 3
-    assert all(len(l.split("\t")) == 15 for l in cat_lines)
+    assert all(len(l.split("\t")) == 16 for l in cat_lines)
     # triplet arithmetic: explicit spec kept; totals split into 3 x N (10 s
     # rounding)
     assert "3x1170s" in b["plan_txt"]
@@ -290,3 +302,27 @@ def test_standard_prints_the_band_its_magnitude_is_actually_in():
     assert "(V mag = 12.07)" in tex
     assert "(V mag = 11)" in tex          # V remains the sensible default
     assert "V mag = 18.66" not in tex     # the bug this covers
+
+
+def test_preview_exp_min_is_shutter_time_not_the_charged_slot(client):
+    """exp_min is split into sub-exposures by the plan table, the exports and
+    the request package, so it must be shutter-open time. It used to carry the
+    charged figure (exposure + 7 min setup), which put 3x340 s on the Dec 15
+    sheet for a 10-min LLAMAS exposure and would have slipped the night by
+    ~7 min per target."""
+    from orchestrator.config import LLAMASConfig
+    from scripts.make_request_package import plan_to_night
+    r = client.post("/v1/targets", headers=STUBBS, json=[{
+        "name": "shutter-a", "ra": 320.0, "dec": -29.0, "mag": 19.0,
+        "priority": "P1", "instrument": "LLAMAS", "exposure_minutes": 10}])
+    assert r.json()[0]["status"] == "ok"
+    p = client.get("/v1/plan/preview?date=2026-09-06&instrument=LLAMAS",
+                   headers=STUBBS).json()
+    (e,) = [x for x in p["timeline"] if x["target"] == "shutter-a"]
+    overhead = LLAMASConfig().overhead_minutes
+    assert e["exp_min"] >= 10.0 - 0.2
+    assert e["exp_min"] + overhead <= e["slot_min"] + 0.2
+    if e["slot_min"] <= 10.0 + overhead + 0.2:      # not gap-filled
+        (row,) = [t for t in plan_to_night(p)["targets"]
+                  if t["name"] == "shutter-a"]
+        assert (row["n_exp"], row["exp_sec"]) == (3, 200.0)

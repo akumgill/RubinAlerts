@@ -59,6 +59,16 @@ class LLAMASConfig:
     max_airmass: float = 1.6
     gap_fill_max_minutes: float = 5.0
 
+    # Moon avoidance. A slot is refused while the moon is above the horizon,
+    # at least moon_avoid_min_illum lit, and within moon_min_sep_deg of the
+    # target (topocentric). Added 2026-12-13: the Dec 15 dry run through the
+    # queue scheduled AT 2026akli first, 11 deg from a 39% moon — the selection
+    # pipeline penalises moon proximity, but nothing reaching the queue carried
+    # it and the scheduler never checked. 30 deg is the usual grey-time rule
+    # of thumb; set moon_min_sep_deg = 0 to disable.
+    moon_min_sep_deg: float = 30.0
+    moon_avoid_min_illum: float = 0.10
+
     # Standard star criteria
     std_min_vmag: float = 9.0
     std_max_vmag: float = 12.0
@@ -73,8 +83,12 @@ class LLAMASConfig:
     # invariant and only the atmosphere differs between the two
     # (Chris Stubbs, 2026-08-18 and 2026-11-11).
     std_airmass_spread: bool = True
-    std_high_airmass: float = 2.0        # airmass the high anchor aims for
-    std_spread_max_airmass: float = 2.6  # ceiling when chasing the high anchor
+    # LLAMAS hard ceiling: the ADC works only to airmass 2.0 and science needs
+    # ADC tracking, and Baade's LLAMAS elevation limit is +30-32 deg (airmass
+    # ~1.9-2.0) — LCO LLAMAS cookbook, read 2026-12-13. The old 2.6 ceiling
+    # planned standard legs the telescope cannot take.
+    std_high_airmass: float = 1.9        # airmass the high anchor aims for
+    std_spread_max_airmass: float = 2.0  # ceiling when chasing the high anchor
     std_same_star_bonus: float = 12.0    # favours continuity for the fit
     # Cadence for mid-night standard insertion. In addition to the start/end
     # standards, insert one standard roughly every this many hours of night

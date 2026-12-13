@@ -46,6 +46,21 @@ def fade(peak_mag: float, delta_t: float, config) -> float:
     return predicted_mag_at_observation(peak_mag, delta_t, config)
 
 
+def llamas_exposure_minutes(r_mag: float) -> float:
+    """Net exposure (min) from the LLAMAS S/N curve, clamped to the floor/cap.
+
+    Same numbers as GET /v1/etc; a magnitude the curve cannot size falls back
+    to the floor rather than to an invented number."""
+    from core.snr_etc import (snr_exposure_minutes, MIN_EXPOSURE_MINUTES,
+                              MAX_EXPOSURE_MIN)
+    if not (isinstance(r_mag, (int, float)) and math.isfinite(r_mag)):
+        return MIN_EXPOSURE_MINUTES
+    t, _ = snr_exposure_minutes(float(r_mag))
+    if not math.isfinite(t):
+        return MIN_EXPOSURE_MINUTES
+    return float(min(MAX_EXPOSURE_MIN, max(MIN_EXPOSURE_MINUTES, t)))
+
+
 def build_items(night_dir: str, target_date: str, top: int, config) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"))
@@ -69,28 +84,23 @@ def build_items(night_dir: str, target_date: str, top: int, config) -> list:
         mag_now = fade(float(peak), dt_now, config)
         mag_then = fade(float(peak), dt_then, config)
 
-        # Scale the PIPELINE'S OWN exposure by the brightness change rather
-        # than re-deriving it from a different calculator: the pipeline sized
-        # this target for its own night, and we only want the delta. In the
-        # background-limited regime that applies to faint SNe on a 6.5 m,
-        # S/N ~ F sqrt(t), so t ~ F^-2 = 10^(0.8 dm). (Source-limited would be
-        # 10^(0.4 dm); the choice matters only for the brightest targets.)
-        exp_now = r.get("exposure_minutes")
-        if isinstance(exp_now, (int, float)) and math.isfinite(exp_now):
-            dm = mag_then - mag_now
-            exp_then = float(exp_now) * (10 ** (0.8 * dm)) if math.isfinite(dm) \
-                else float(exp_now)
-        else:
-            exp_then = 30.0
+        # Exposure from the LLAMAS S/N calculator the site's /v1/etc uses
+        # (core.snr_etc: S/N 10 per 10-px bin, 10-min floor, 4-h cap), at the
+        # magnitude FADED to the target night. Until 2026-12-13 this scaled
+        # candidates.csv's exposure_minutes, which is the pipeline's LDSS3C
+        # model (45 min at r = 20, x2.5/mag): on the Dec 15 dry run that asked
+        # 16-80 min where the LLAMAS curve says the 10-min floor binds for
+        # everything to r = 21.5, and the plan held 9 SNe instead of ~20.
+        exp_then = llamas_exposure_minutes(mag_then)
         items.append({
             "name": str(name), "ra": float(r["ra"]), "dec": float(r["dec"]),
             "mag": round(float(mag_then), 2), "band": "r", "mag_kind": "point",
             "priority": "P1" if i < 6 else "P2", "instrument": "LLAMAS",
             "exposure_minutes": round(exp_then, 1),
-            "notes": f"phase {dt_then:+.1f} d at {target_date}; "
-                     f"mag {mag_now:.2f}->{mag_then:.2f}, exposure "
-                     f"{float(exp_now):.0f}->{exp_then:.0f} min"
-                     if math.isfinite(dt_then) else "phase unknown",
+            "notes": (f"phase {dt_then:+.1f} d at {target_date}; "
+                      f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
+                      f"{exp_then:.0f} min"
+                      if math.isfinite(dt_then) else "phase unknown"),
         })
     if skipped:
         logger.warning("%d candidate(s) had no peak_mag and were skipped", skipped)
@@ -115,7 +125,7 @@ def main(argv=None) -> int:
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--standards", default="",
                     help="comma-separated Boyd standards to ladder (optional)")
-    ap.add_argument("--bins", default="1.0-1.3,1.7-2.3")
+    ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")

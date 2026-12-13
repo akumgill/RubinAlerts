@@ -18,7 +18,7 @@ Usage:
       --names GD71,GD153 --api http://localhost:8000 --key <bearer> \
       --exposure-minutes 6
   # custom bins / tier:
-  ... --bins 1.0-1.3,1.3-1.7,1.7-2.3 --priority P2 --dry-run
+  ... --bins 1.0-1.2,1.2-1.5,1.5-2.0 --priority P2 --dry-run
 
 The program charged is whichever the --key resolves to. Exposure is required
 by the queue API: give --exposure-minutes or a per-row exposure_minutes
@@ -37,7 +37,9 @@ import urllib.request
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BINS = "1.0-1.3,1.3-1.7,1.7-2.3"
+# Top edge 2.0: the LLAMAS ADC limit and the +30 deg elevation limit (LCO
+# cookbook). The old 1.7-2.3 bin was half unobservable.
+DEFAULT_BINS = "1.0-1.2,1.2-1.5,1.5-2.0"
 
 
 def parse_bins(spec: str) -> list[tuple[float, float]]:

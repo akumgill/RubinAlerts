@@ -283,10 +283,18 @@ def test_unreachable_bin_appears_in_the_plan_overflow(client):
     assert scheduled | set(over) == {"GD71@am1.0-1.3", "GD71@am1.7-2.3"}
 
 
-def test_plan_sheet_stamps_when_to_shoot_each_pointing(client):
+def test_plan_sheet_stamps_when_to_shoot_each_pointing(client, monkeypatch):
     """Three pseudo-targets of one standard are three IDENTICAL pointings on
     the sheet; the notes column has to carry the window (and say so when a row
-    cannot be shot at all). The 12-column convention must not change."""
+    cannot be shot at all). The 12-column convention must not change.
+
+    Moon avoidance is switched off here: on this date a 28%-lit moon rises
+    17.5 deg from GD71 just as it enters the 1.7-2.3 bin, which (correctly)
+    cuts the window to 8 min. The sheet's notes are what is under test."""
+    import orchestrator.planner as pl
+    monkeypatch.setattr(pl, "_moon_ok_grid",
+                        lambda coord, times, loc, cfg: np.ones(len(times), bool))
+    monkeypatch.setattr(pl, "_moon_ok", lambda coord, time, cfg: True)
     ids = []
     for lo, hi in ((1.0, 1.3), (1.7, 2.3)):
         r = client.post("/v1/targets", headers=STUBBS, json=[

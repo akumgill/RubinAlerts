@@ -428,22 +428,37 @@ class FinkLSSTClient(BaseBrokerClient):
         return pd.DataFrame(data)
 
     def query_sn_candidates(self, tag: str = "sn_near_galaxy_candidate",
-                            n: int = 1000) -> Optional[pd.DataFrame]:
+                            n: int = 1000, startdate: Optional[str] = None,
+                            stopdate: Optional[str] = None
+                            ) -> Optional[pd.DataFrame]:
         """Fetch SN candidates by Fink classification tag.
 
-        Available tags:
+        Available tags (GET /api/v1/tags lists them live):
         - 'sn_near_galaxy_candidate': SN candidates near known galaxies
+          (silent since 2026-07-13)
         - 'extragalactic_new_candidate': new extragalactic transients
         - 'extragalactic_lt20mag_candidate': bright extragalactic
+        - 'most_likely_sn': SuperNNova + CATS say SN
         - 'hostless_candidate': transients without obvious host
         - 'in_tns': objects reported to TNS
+
+        ``n`` is the LAST n alerts between ``startdate`` and ``stopdate``.
+        Without dates that is the newest n alerts overall, which on a big
+        Rubin night reaches back only a night or two. Dates must be UTC
+        "YYYY-MM-DD HH:MM:SS": the API answers 500 to MJD strings and to an
+        ISO "T" separator.
 
         Returns
         -------
         DataFrame with one row per alert, including classification
         scores and photometry.
         """
-        data = self._post("/api/v1/tags", {"tag": tag, "n": n})
+        payload = {"tag": tag, "n": n}
+        if startdate:
+            payload["startdate"] = startdate
+        if stopdate:
+            payload["stopdate"] = stopdate
+        data = self._post("/api/v1/tags", payload)
         if not data:
             return None
         df = pd.DataFrame(data)

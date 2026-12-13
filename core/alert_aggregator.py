@@ -74,6 +74,10 @@ PASSTHROUGH_COLUMNS = {
     'brightest_mag':    _min_num,        # brightest detection wins
     'last_mjd':         _max_num,        # freshest detection wins
     'z_phot':           _first_notblank,
+    'z_phot_err':       _first_notblank,
+    'host_z_src':       _first_notblank,   # fink_xm | ls_dr8_lookup
+    'host_z_status':    _first_notblank,   # host | hostless | star_coincident ...
+    'host_sep_arcsec':  _first_notblank,
     'z_tns':            _first_notblank,
     'tns_name_xm':      _first_notblank,
     'tns_type_xm':      _first_notblank,

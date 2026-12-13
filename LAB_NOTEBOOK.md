@@ -43,8 +43,27 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     slot (exp + 7 min setup), so the sheet asked 3x340 s for a 10-min
     exposure and every export overstated time. `slot_min` carries the slot.
   - Result: 17 SNe + 4 WDFS legs, 6.0 h, 01:12-08:03 UT, 3x200 s each.
-  454 tests pass. UNCOMMITTED. Akum: prod contents don't matter, so a
-  deploy wipe is fine; 64ffa91 (Nov 20 mock night) is still unpushed.
+  Pushed to fork 0a52add (with 64ffa91 and the F(z) analysis note);
+  Render redeploys from it.
+- **Rubin fix (started Dec 13 evening)**:
+  - Fink tags now read over the whole `--days-back` window
+    (`startdate`/`stopdate`; the API 500s on MJD strings and on an ISO "T",
+    use "YYYY-MM-DD HH:MM:SS"), cap 50k alerts/tag. Added `most_likely_sn`
+    (SuperNNova+CATS) in wide mode. 30 d to Dec 13: extragalactic_new 5.8k
+    alerts / 2.0k objects, most_likely_sn 8.2k / 3.8k, lt20mag 0.55k.
+  - `core/host_photoz.py`: host = LS DR10 Tractor source (viewer
+    `cat.fits`) with smallest sep / circularised r_e, <= 4; a PSF source
+    within 1" counts unless Duncan's pstar > 0.5 (then `star_coincident`).
+    Photo-z = Duncan 2022 LS DR8 (VizieR VII/292, the catalogue Fink used),
+    CfA mirror first (CDS Strasbourg down Dec 13). Data Lab still refusing
+    connections. Disk cache ~/.cache/RubinAlerts/host_photoz.json; failures
+    are not cached. Reproduces Fink's own photo-z for 77/80 old
+    sn_near_galaxy alerts (other 3 = star under the transient).
+  - Photo-z cut is now 1-sigma tolerant (z - err <= max_z): in COSMOS one
+    host came back 0.63 +- 0.19 vs COSMOS2020 0.20. `--no-host-photoz`
+    turns the lookup off.
+  - COSMOS: 11 of the 12 multi-night objects get a host z; the rising one
+    (...927931987, r 21.05) is 1.2" from a SER host at z_phot 0.17 +- 0.04.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -329,7 +329,7 @@ class TestXmFirstNonBlank:
         })
 
         class FakeFink:
-            def query_sn_candidates(self, tag, n):
+            def query_sn_candidates(self, tag, n, **window):
                 return payload.copy() if tag == 'sn_near_galaxy_candidate' else None
 
         out = rt.fetch_fink_candidates(FakeFink(), min_sn_score=0.3, n_fetch=10)
@@ -436,7 +436,7 @@ class TestWideFetchIntegration:
         })
 
         class FakeFink:
-            def query_sn_candidates(self, tag, n):
+            def query_sn_candidates(self, tag, n, **window):
                 if tag == 'extragalactic_lt20mag_candidate':
                     return payload.copy()
                 return None
@@ -883,3 +883,106 @@ class TestMeritPerHour:
         pd.DataFrame(rows).to_csv(path, index=False)
         targets = load_from_rubinalerts(str(path), default_program='X')
         assert {t.name: t.priority for t in targets}['t0'] == 1
+
+
+class TestHostPhotozLookup:
+    """Our own host photo-z for alerts Fink gave none (its photo-z tag has
+    been silent since 2026-07-13, so every live Rubin alert reached the z cut
+    without a redshift and the faint ones were all dropped)."""
+
+    def test_lookup_fills_missing_z_and_only_for_those(self):
+        df = make_payload(3, z_phot=[0.2, np.nan, np.nan],
+                          brightest_mag=[19.5, 21.0, 21.0],
+                          ra=[150.0, 150.1, 150.2])
+        asked = []
+
+        def fake(pos):
+            asked.extend(pos)
+            return [{'status': 'host', 'z_phot': 0.17, 'z_phot_err': 0.04,
+                     'host_sep_arcsec': 1.2},
+                    {'status': 'hostless', 'z_phot': np.nan, 'z_phot_err': np.nan}]
+
+        out = select_wide_candidates(df, MJD_NOW, host_z_lookup=fake)
+        assert [p[0] for p in asked] == [150.1, 150.2]      # obj0 already had z
+        by = out.set_index('diaObjectId')
+        assert by.loc['obj1', 'z_best'] == pytest.approx(0.17)
+        assert by.loc['obj1', 'z_source'] == 'legacy_photz'
+        assert by.loc['obj1', 'host_z_src'] == 'ls_dr8_lookup'
+        assert by.loc['obj0', 'host_z_src'] == 'fink_xm'
+        # hostless and r = 21.0 > the hostless limit: still dropped
+        assert 'obj2' not in by.index
+
+    def test_photoz_within_one_sigma_of_max_z_passes(self):
+        # COSMOS case: 0.63 +- 0.19 where COSMOS2020 says 0.20
+        near = make_payload(1, z_phot=[WIDE_MAX_Z + 0.15], z_phot_err=[0.19])
+        far = make_payload(1, z_phot=[WIDE_MAX_Z + 0.30], z_phot_err=[0.05])
+        assert len(select_wide_candidates(near, MJD_NOW)) == 1
+        assert len(select_wide_candidates(far, MJD_NOW)) == 0
+
+    def test_failing_lookup_does_not_kill_selection(self):
+        df = make_payload(1, z_phot=[np.nan],
+                          brightest_mag=[WIDE_HOSTLESS_MAX_MAG - 0.5])
+
+        def boom(pos):
+            raise RuntimeError("VizieR down")
+
+        out = select_wide_candidates(df, MJD_NOW, host_z_lookup=boom)
+        assert len(out) == 1 and out['z_source'].iloc[0] == 'none'
+
+
+class TestFinkDateWindow:
+    def test_window_and_tags(self):
+        import run_tonight as rt
+        calls = []
+
+        class FakeFink:
+            def query_sn_candidates(self, tag, n, **window):
+                calls.append((tag, n, window))
+                return None
+
+        rt.fetch_fink_candidates(FakeFink(), n_fetch=2000, sky_mode='wide',
+                                 mjd_now=61389.0, days_back=30)
+        tags = [c[0] for c in calls]
+        assert 'most_likely_sn' in tags and 'extragalactic_new_candidate' in tags
+        for _, n, w in calls:
+            assert n == rt.FINK_WINDOW_MAX_ALERTS
+            # the API 500s on MJD strings and on an ISO 'T'
+            assert w['startdate'] == '2026-11-15 00:00:00'
+            assert w['stopdate'] == '2026-12-16 00:00:00'
+
+    def test_no_window_without_mjd(self):
+        import run_tonight as rt
+        calls = []
+
+        class FakeFink:
+            def query_sn_candidates(self, tag, n, **window):
+                calls.append((n, window))
+                return None
+
+        rt.fetch_fink_candidates(FakeFink(), n_fetch=500)
+        assert calls and all(n == 500 and not w for n, w in calls)
+
+
+def test_nan_and_fail_strings_are_not_cross_matches():
+    """Newer Fink tags put the string 'nan' in empty xm fields and SIMBAD
+    non-matches come back 'Fail'; read as values they made the VSX screen
+    drop half the Rubin sample on 2026-12-13."""
+    import run_tonight as rt
+    payload = pd.DataFrame({
+        'r:diaObjectId': ['a', 'b'], 'r:ra': [150.0, 151.0], 'r:dec': [2.0, 2.0],
+        'r:psfFlux': [20000.0, 20000.0], 'r:midpointMjdTai': [61380.0, 61380.0],
+        'f:clf_snnSnVsOthers_score': [0.9, 0.9],
+        'f:xm_vsx_Type': ['nan', 'RS'], 'f:xm_simbad_otype': ['Fail', 'Fail'],
+        'f:xm_tns_type': ['nan', ''], 'f:xm_gaiadr3_VarFlag': ['0', '0'],
+    })
+
+    class FakeFink:
+        def query_sn_candidates(self, tag, n, **window):
+            return payload.copy() if tag == 'most_likely_sn' else None
+
+    out = rt.fetch_fink_candidates(FakeFink(), sky_mode='wide').set_index('diaObjectId')
+    assert out.loc['a', 'vsx_type_xm'] == '' and out.loc['b', 'vsx_type_xm'] == 'RS'
+    assert out.loc['a', 'tns_type_xm'] == '' and out.loc['a', 'simbad_otype_xm'] == ''
+    sel = select_wide_candidates(out.reset_index().assign(
+        brightest_mag=19.5, last_mjd=MJD_NOW - 3, z_phot=0.2), MJD_NOW)
+    assert list(sel['diaObjectId']) == ['a']          # only the real VSX star goes

@@ -412,24 +412,76 @@ def mjd_to_isodate(mjd):
     return t.datetime.strftime('%Y-%m-%d')
 
 
-def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf'):
+# Cap on alerts per tag inside a date window. 30 days of the busiest live tag
+# (most_likely_sn) was 8,210 alerts on 2026-12-13, 32 MB, 7 s.
+FINK_WINDOW_MAX_ALERTS = 50000
+
+
+_XM_NO_MATCH = {'', 'nan', 'none', 'null', 'fail'}
+
+
+def _clean_xm(v):
+    """Fink cross-match string -> '' when it means "no match".
+
+    Alerts from the newer tags (most_likely_sn, extragalactic_lt20mag) carry
+    the literal string 'nan' in empty xm fields, and SIMBAD non-matches come
+    back as 'Fail'. Read as values, 'nan' in vsx_type_xm made the variable
+    screen drop 1,385 of 2,776 objects on 2026-12-13 (2 were real VSX
+    variables), and 'nan' in tns_type_xm reads as a classification."""
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return ''
+    s = str(v).strip()
+    return '' if s.lower() in _XM_NO_MATCH else s
+
+
+def _fink_utc(mjd):
+    """MJD -> the 'YYYY-MM-DD HH:MM:SS' string the Fink LSST API accepts."""
+    from astropy.time import Time
+    return Time(mjd, format='mjd').datetime.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
+                          mjd_now=None, days_back=None):
     """Fetch SN candidates from Fink and format for the multi-broker merger.
 
     In ``wide`` sky mode the bright-transient tag is added and the returned
     frame carries payload-level selection columns (magnitude, photo-z, TNS
     cross-match, variable-star/AGN cross-matches) so that
     ``select_wide_candidates`` can cut cheaply *before* any per-object work.
+
+    With ``mjd_now`` and ``days_back`` each tag is read over that whole date
+    window. Without them it is the newest ``n_fetch`` alerts per tag, which on
+    a big Rubin night (Dec 8 2026: 4,779 extragalactic_new alerts) covers only
+    the last night or two and is dominated by whichever deep field was
+    observed.
     """
     logger.info("Querying Fink LSST API...")
 
+    # sn_near_galaxy_candidate has been silent since 2026-07-13 but is kept
+    # (it costs one empty query) in case Fink revives it.
     tags = ['sn_near_galaxy_candidate', 'extragalactic_new_candidate']
     if sky_mode == 'wide':
         # Bright extragalactic stream: exactly the wide-mode target population
         tags.append('extragalactic_lt20mag_candidate')
+        # SuperNNova + CATS "most likely SN": the live SN-classified stream
+        # (3,830 objects in the 30 days to 2026-12-13)
+        tags.append('most_likely_sn')
+
+    window = {}
+    n_query = n_fetch
+    if mjd_now is not None and days_back:
+        window = {'startdate': _fink_utc(mjd_now - days_back),
+                  'stopdate': _fink_utc(mjd_now + 1.0)}
+        n_query = max(n_fetch, FINK_WINDOW_MAX_ALERTS)
+        logger.info("Fink tags over %s .. %s UTC", window['startdate'],
+                    window['stopdate'])
 
     frames = []
     for tag in tags:
-        result = fink.query_sn_candidates(tag=tag, n=n_fetch)
+        result = fink.query_sn_candidates(tag=tag, n=n_query, **window)
+        if result is not None and len(result) >= n_query:
+            logger.warning("Fink tag '%s' hit the %d-alert cap; the window is "
+                           "truncated to its newest alerts", tag, n_query)
         if result is not None and len(result) > 0:
             result['fink_tag'] = tag
             frames.append(result)
@@ -460,6 +512,7 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf'):
         raw['mag_ab'] = 31.4 - 2.5 * np.log10(psf.where(psf > 0))
     raw['alert_mjd'] = _num('r:midpointMjdTai')
     raw['z_phot'] = _num('f:xm_legacydr8_zphot')
+    raw['z_phot_err'] = _num('f:xm_legacydr8_e_zphot')
     raw['z_tns'] = _num('f:xm_tns_redshift')
     for src, dst in [('f:xm_tns_fullname', 'tns_name_xm'),
                      ('f:xm_tns_type', 'tns_type_xm'),
@@ -467,7 +520,8 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf'):
                      ('f:xm_vsx_Type', 'vsx_type_xm'),
                      ('f:xm_simbad_otype', 'simbad_otype_xm'),
                      ('f:xm_gaiadr3_VarFlag', 'gaia_varflag_xm')]:
-        raw[dst] = raw.get(src, pd.Series('', index=raw.index, dtype=object))
+        raw[dst] = raw.get(src, pd.Series('', index=raw.index, dtype=object)
+                           ).map(_clean_xm)
     raw['gaia_plx'] = _num('f:xm_gaiadr3_Plx')
     raw['gaia_plx_err'] = _num('f:xm_gaiadr3_e_Plx')
 
@@ -516,7 +570,7 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf'):
         good[col] = good['diaObjectId'].map(grp_recent[col].apply(_first_nonblank))
     # Numeric cross-match values: most-recent finite value per object. (Gaia
     # plx/err come from the same catalog match, so they stay consistent.)
-    for col in ['z_tns', 'z_phot', 'gaia_plx', 'gaia_plx_err']:
+    for col in ['z_tns', 'z_phot', 'z_phot_err', 'gaia_plx', 'gaia_plx_err']:
         first_valid = grp_recent[col].apply(
             lambda s: s.dropna().iloc[0] if s.notna().any() else np.nan)
         good[col] = good['diaObjectId'].map(first_valid)
@@ -557,7 +611,8 @@ def select_wide_candidates(df, mjd_now, days_back=30,
                            dec_limit=WIDE_DEC_LIMIT, max_mag=WIDE_MAX_MAG,
                            max_z=WIDE_MAX_Z,
                            hostless_max_mag=WIDE_HOSTLESS_MAX_MAG,
-                           fit_cap=WIDE_FIT_CAP, min_gal_b=WIDE_MIN_GAL_B):
+                           fit_cap=WIDE_FIT_CAP, min_gal_b=WIDE_MIN_GAL_B,
+                           host_z_lookup=None):
     """Payload-level selection for wide (non-DDF-restricted) sky mode.
 
     Applies the proposal's target-space cuts using columns already present in
@@ -567,6 +622,11 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     runs on objects we could actually follow up. The DDF variable catalogs do
     not cover the wide sky, so the payload cross-matches (GCVS, VSX, Simbad,
     Gaia) stand in as the variable screen here.
+
+    ``host_z_lookup`` (e.g. ``core.host_photoz.lookup_many``) maps a list of
+    (ra, dec) to host photo-z results. It is called only for objects that
+    reach the redshift step with neither a TNS z nor a Fink photo-z, which
+    since 2026-07 is every live Rubin alert (Fink's photo-z tag is silent).
 
     Returns the selected frame with ``z_best``/``z_source`` columns, sorted by
     SN score and capped at ``fit_cap`` rows.
@@ -631,17 +691,55 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     # 5. Redshift: TNS spec-z preferred, else Legacy photo-z. Objects with no
     #    redshift at all are kept only if clearly bright (a nearby SN in a
     #    faint/uncatalogued host must not be discarded), and flagged.
+    df = df.copy()
     z_tns = pd.to_numeric(df.get('z_tns', pd.Series(dtype=float, index=df.index)),
                           errors='coerce')
     z_phot = pd.to_numeric(df.get('z_phot', pd.Series(dtype=float, index=df.index)),
                            errors='coerce')
+    z_phot_err = pd.to_numeric(
+        df.get('z_phot_err', pd.Series(dtype=float, index=df.index)), errors='coerce')
+    df['host_z_src'] = np.where(z_phot.notna(), 'fink_xm', '')
+    n_looked = n_found = 0
+    if host_z_lookup is not None:
+        # 5a. Host photo-z of our own where Fink supplied none.
+        need = z_tns.isna() & z_phot.isna()
+        if need.any():
+            idx = df.index[need]
+            ra_need = pd.to_numeric(df.loc[idx, 'ra'], errors='coerce')
+            dec_need = pd.to_numeric(df.loc[idx, 'dec'], errors='coerce')
+            pos = list(zip(ra_need.astype(float), dec_need.astype(float)))
+            try:
+                res = host_z_lookup(pos)
+            except Exception as e:  # never let the lookup kill the night
+                logger.warning("Host photo-z lookup failed: %s", e)
+                res = [None] * len(pos)
+            n_looked = len(pos)
+            for i, r in zip(idx, res):
+                if not r:
+                    continue
+                df.at[i, 'host_z_status'] = r.get('status', '')
+                df.at[i, 'host_sep_arcsec'] = r.get('host_sep_arcsec', np.nan)
+                z = r.get('z_phot', np.nan)
+                if z is not None and np.isfinite(z):
+                    z_phot.at[i] = z
+                    z_phot_err.at[i] = r.get('z_phot_err', np.nan)
+                    df.at[i, 'host_z_src'] = 'ls_dr8_lookup'
+                    n_found += 1
+            df['z_phot'] = z_phot
+            df['z_phot_err'] = z_phot_err
     z_best = z_tns.where(z_tns.notna(), z_phot)
-    df = df.copy()
     df['z_best'] = z_best
     df['z_source'] = np.where(z_tns.notna(), 'tns_specz',
                               np.where(z_phot.notna(), 'legacy_photz', 'none'))
     bmag = pd.to_numeric(df['brightest_mag'], errors='coerce')
-    keep = (df['z_best'] <= max_z) | (df['z_best'].isna() & (bmag <= hostless_max_mag))
+    # A photo-z passes if it is within 1 sigma of max_z. DR8 photo-z runs high
+    # for faint hosts: in COSMOS one came back 0.63 +- 0.19 where COSMOS2020
+    # says 0.20, and a hard cut would have thrown that SN away. A spec-z is
+    # cut as given.
+    is_photo = (df['z_source'] == 'legacy_photz') & z_phot_err.notna()
+    keep = ((df['z_best'] <= max_z)
+            | (is_photo & ((z_phot - z_phot_err) <= max_z))
+            | (df['z_best'].isna() & (bmag <= hostless_max_mag)))
     df = df[keep]
     n_z = len(df)
 
@@ -650,6 +748,9 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     dropped = max(0, len(df) - fit_cap)
     df = df.head(fit_cap)
 
+    if n_looked:
+        logger.info("Host photo-z lookup: %d objects without a redshift, %d "
+                    "given one", n_looked, n_found)
     logger.info("Wide selection: %d -> dec<=%+.0f,|b|>=%.0f: %d -> fresh(%dd): %d -> "
                 "var/AGN screen: %d -> r<=%.1f: %d -> z<=%.1f|hostless<=%.1f: %d"
                 "%s",
@@ -970,7 +1071,7 @@ def _normalize_merged_candidates(screened):
 
 def fetch_all_broker_candidates(fink, min_prob=0.3, days_back=30, n_fetch=500,
                                 sky_mode='ddf', mjd_now=None, wide_kwargs=None,
-                                fink_only=False):
+                                fink_only=False, host_photoz=True):
     """Query all brokers for SN candidates, merge, deduplicate, screen variables.
 
     Brokers queried:
@@ -990,11 +1091,16 @@ def fetch_all_broker_candidates(fink, min_prob=0.3, days_back=30, n_fetch=500,
     # --- Query Fink (if available) ---
     if fink is not None:
         fink_df = fetch_fink_candidates(fink, min_sn_score=min_prob,
-                                        n_fetch=n_fetch, sky_mode=sky_mode)
+                                        n_fetch=n_fetch, sky_mode=sky_mode,
+                                        mjd_now=mjd_now, days_back=days_back)
         if sky_mode == 'wide' and len(fink_df) > 0:
             # Payload-level target-space selection BEFORE any per-object work
+            lookup = None
+            if host_photoz:
+                from core.host_photoz import lookup_many as lookup
             fink_df = select_wide_candidates(fink_df, mjd_now,
                                              days_back=days_back,
+                                             host_z_lookup=lookup,
                                              **(wide_kwargs or {}))
     else:
         logger.info("Fink API unavailable — skipping Fink candidate discovery")
@@ -3259,6 +3365,9 @@ def main():
     parser.add_argument('--fit-cap', type=int, default=WIDE_FIT_CAP,
                         help='Wide mode: max objects sent to photometry+fitting '
                              f'(default: {WIDE_FIT_CAP})')
+    parser.add_argument('--no-host-photoz', action='store_true',
+                        help='Wide mode: skip our own Legacy Survey host '
+                             'photo-z lookup for alerts Fink gave no redshift')
     parser.add_argument('--no-z-enrich', action='store_true',
                         help='Skip the post-ranking TNS+NED redshift '
                              'enrichment of finalists (wide mode)')
@@ -3365,6 +3474,7 @@ def main():
         wide_kwargs={'dec_limit': args.dec_limit, 'max_mag': args.max_mag,
                      'max_z': args.max_z, 'fit_cap': args.fit_cap},
         fink_only=args.fink_only,
+        host_photoz=not args.no_host_photoz,
     )
 
     # Emit broker-liveness sidecar early so it survives even an early exit.

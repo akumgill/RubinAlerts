@@ -349,8 +349,10 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   table, print sheet and CSV now list CD-34d241 (evening twilight), LTT1020
   (~04:42) and HILT600 (morning twilight) in time order, from `plan.standards`
   (`api/plan_export.plan_rows`; `stdRow` in web/app.js). Visit numbers unchanged.
-  Akum: redeploys are fine for now; restage before the plan goes to Chris if the
-  deploy emptied the queue (Render disk still unchecked).
+  The deploy emptied the prod queue, which settles the Render disk question: it
+  is NOT attached, and every push wipes the queue. Akum restaged (28/28 science,
+  4/4 WDFS legs); the run sheet rebuilt from prod is identical to the package's.
+  Restage after any further push.
 - **Plan doc reorganised for Chris** (Dec 13, late): main tab is now the case
   for the night (bottom line, why this night, the night with UT / Chile / Boston
   times, the plan, targets, decisions (a)-(f) with the options table, running

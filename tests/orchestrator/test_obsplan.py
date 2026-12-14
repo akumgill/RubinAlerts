@@ -420,3 +420,53 @@ def test_llamas_gui_catalog_format_and_proper_motion():
     assert ltt[1] == "01:54:50.27" and ltt[2].startswith("-27:28:35.7")
     # stars in the PM file that are not rows are NOT appended
     assert len(out) == 1 + 3
+
+
+def test_dec_seconds_places_and_carry():
+    """The LLAMAS GUI catalogue writes Dec with one decimal on the seconds
+    (the GUI's parser took only SS.S); the TCS catalogue keeps two."""
+    d = -(33 + 39 / 60 + 8.43 / 3600)
+    assert dec_dms(d) == "-33:39:08.43"
+    assert dec_dms(d, places=1) == "-33:39:08.4"
+    # 59.97" rounds up to the next minute at 1 decimal, not to '60.0'
+    d = -(10 + 59.97 / 3600)
+    assert dec_dms(d) == "-10:00:59.97"
+    assert dec_dms(d, places=1) == "-10:01:00.0"
+    assert dec_dms(5.5, places=1) == "+05:30:00.0"
+
+
+def test_llamas_gui_catalog_backups_go_last_with_one_decimal_dec():
+    """Backups follow the night's pointings, once each, and every Dec in the
+    GUI file has exactly one decimal on the seconds; RA keeps two."""
+    import re
+    from orchestrator.obsfiles import llamas_gui_catalog
+    rows = [{"name": "AT 2026akwc", "ra": 61.6962, "dec": -47.7446},
+            {"name": "WDFS0238-36@am1.0-1.2", "ra": 39.6037, "dec": -36.0398}]
+    backups = [{"name": "AT 2026amjw", "ra": 150.11, "dec": 2.2},
+               {"name": "AT 2026akwc", "ra": 61.6962, "dec": -47.7446}]
+    out = llamas_gui_catalog(rows, {}, backups=backups).strip().splitlines()
+    names = [l.split(",")[0] for l in out[1:]]
+    assert names == ["AT2026akwc", "WDFS0238-36", "AT2026amjw"]
+    for line in out[1:]:
+        ra, dec = line.split(",")[1:3]
+        assert re.fullmatch(r"\d{2}:\d{2}:\d{2}\.\d{2}", ra), ra
+        assert re.fullmatch(r"[+-]\d{2}:\d{2}:\d{2}\.\d", dec), dec
+
+
+def test_plan_backups_carry_their_position():
+    """plan_to_backup keeps the overflow's position, so the package can put
+    the backups in the GUI catalogue; sky-ruled-out targets and standards
+    stay out, as before."""
+    from scripts.make_request_package import plan_to_backup
+    plan = {"overflow": [
+        {"target": "AT 2026amjw", "tier": "P2", "ra": 150.11, "dec": 2.2,
+         "reason": "below the line for tonight (time/priority)"},
+        {"target": "AT 2026zzz", "tier": "P2",
+         "reason": "never inside its airmass range"},
+        {"target": "WDFS0956-38@am1.0-1.2", "tier": "P0", "ra": 149.2,
+         "dec": -38.7, "reason": "below the line for tonight"}]}
+    queue = {"AT 2026amjw": {"mag": 20.2, "n_exposures": 3,
+                             "exposure_seconds": 200.0}}
+    (b,) = plan_to_backup(plan, queue)
+    assert (b["name"], b["ra"], b["dec"]) == ("AT 2026amjw", 150.11, 2.2)
+    assert (b["n_exp"], b["exp_sec"]) == (3, 200.0)

@@ -10,6 +10,14 @@ Sources (read 2026-12-13):
 - LCO Confluence: LLAMAS page and LLAMAS Observing Cookbook
   (carnegiescience.atlassian.net/wiki/spaces/lcodocs/pages/2416738531 and
   .../2585821237).
+- LLAMAS "Instrument Change Log" (G. Furesz, last entry 2026-09-26).
+- The support astronomer's Zoom training (observer walk-through: setup, sky
+  flats, catalogue, Observe tab), watched 2026-12-14. It shows the OLD GUI
+  (v1.0.x, 22 cameras), so between Sep 2025 and Feb 2026. Still right: the
+  workflow, ObsLog, 65k saturation, talking to the TO. Out of date: the
+  missing blue cameras and the 4A/4B offset, the manual quick-look
+  extraction, the orientation rule, the "don't sort" bug. Where it and the
+  manual differ, the manual and the change log win.
 
 Not read: the manual's companion docs ("Connecting, Starting up", "LLAMAS
 Instrument Description", "Emergency shutdown", data distribution). Items
@@ -42,7 +50,11 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
 - [ ] GUI in **Observing** mode. If it is in Engineering mode, click Logout
       (health monitoring is off in Engineering mode).
 - [ ] Status lights: hover each. CCD yellow can be fine (one CCD warm); CCD
-      red = no data, call support. TCS red in daytime is fine.
+      red = no data, call support. TCS red in daytime is fine. Expect CCD
+      yellow: per the change log 1.B.Blue, 3.A.Red and 4.B.Red run warm, and
+      1.A.Green's cooling cycles, so dark current varies in extensions 1-3.
+      All 24 cameras have worked since 2026-09-23 (the training recording
+      still shows two blue ones missing).
 - [ ] Setup tab, FITS header editor: **PI_COI**, **OBSERVER**, **OBS_PROG**,
       **OBS_PID** (the LCO program string from the email). The GUI will not
       take data until these are filled.
@@ -59,16 +71,29 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
       `Object,RA,Dec,Epoch,PM RA,PM Dec,Rot. angle,Rot. mode`, rotator
       **EQU**. Standards carry Gaia proper motions (PM RA in seconds of time
       per year, as the GUI's own example uses). The file holds every
-      pointing of the night: the science targets, the WDFS legs and the
-      planner's three bright standards (CD-34d241 at evening twilight,
-      LTT1020 near 04:42 UT, HILT600 in morning twilight).
+      pointing of the night in observing order: the science targets, the
+      WDFS legs and the planner's three bright standards (CD-34d241 at
+      evening twilight, LTT1020 near 04:42 UT, HILT600 in morning twilight).
+      The **backups follow HILT600** (the run sheet's backup table, same
+      order), and each has a finder chart. Dec is written with **one
+      decimal** on the seconds: the training showed the GUI's parser taking
+      only SS.S for Dec. RA keeps two. **Do not sort** the Catalog tab: the
+      old GUI sent the wrong target after a column sort, and the file is
+      already in order.
+- [ ] The catalogue can change during the night: Add new, edit a cell or
+      remove a line, then Save (allowed even while a calibration runs). Or
+      copy a new file into the catalogs folder and Load it (unsaved edits
+      prompt first). A re-staged plan means a rebuilt package and a new file.
 - [ ] Afternoon calibrations: **not before 15:00 local, finished >= 30 min
       before sunset**; check in with LCO staff first. Calibrate tab, Load
       configuration file, `std_llamas_cal_sequence.csv` from
       `~/images/cal_config_files/`. Set the **dark exposure time to the
       science frame length** (200 s for 3 x 200 s), then **Save As** a new
       name (never overwrite the standard script). Select all, Execute
-      selected. Check every frame ran and looks right; re-run failures.
+      selected (about 73 min). Check every frame ran and looks right;
+      re-run failures. Open each arc and flat, not just the count: in the
+      training recording the arcs and flats came out wrong on a day the
+      same script had worked the day before, and only looking showed it.
 - [ ] After the calibrations: **Apply calibration** (Calibrate tab) so the
       night's quick-look extractions use today's bias/flats.
 - [ ] Sky flats, the last ~15 min before sunset (be ready ~20 min before).
@@ -80,6 +105,10 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
       Draw the ds9 projection halfway down the detector at an angle along
       constant wavelength; aim peaks ~40-50k ADU (30k-60k). Test once in FAST
       for blue only, then scale; the sky fades during each 1-min readout.
+      For scale only: in the training, started late, SLOW frames came out
+      right at about 7-9 s in blue and 9 s in red (~40k ADU). On time the
+      sky is brighter, so start at 1 s as the manual says. Dec 15 is a
+      Tuesday, shift change: the TO may arrive late, so ask ahead.
 
 ## Each target
 
@@ -96,11 +125,17 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
    extract (~1 min), find the star on the white-light image (WCS is on it;
    N/E orientation changes with EQU mode, check the navigation panel), then
    offset with the hand paddle (tell the TO first). The manual: pointing is
-   very good, so after this blind pointing usually suffices.
+   very good, so after this blind pointing usually suffices. Centre the
+   star in the middle of the field: the training's 4.3" west offset (to
+   keep a standard off spectrograph 4A, whose blue camera was missing) no
+   longer applies. Read N/E off the WCS compass, not the training's "north
+   right, east down" rule.
 5. Faint targets (r 21-22.5): the SN may not show in one quick look. Take the
    difference of two white-light images with a small offset between them
    (select two lines in ObsLog with CTRL+click, right-click) to see faint
-   sources; compare with the finder chart (`Finders/`).
+   sources; compare with the finder chart (`Finders/`). Cheaper for r > 21:
+   no separate test frame; start the SLOW science frames and quick-extract
+   the first one while the second exposes.
 6. TCS and ADC lights GREEN (TCS green = guiding). **Never take science with
    the TCS light not green.**
 7. Observe tab: Single, **SLOW**, the sub-exposures from the timeline (e.g.
@@ -112,6 +147,18 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
    "Shorten to" exposure on the run sheet (twice what the S/N calculator asks,
    at least 3 min, three frames kept; about 50 min of reserve on Dec 15). Never
    shorten a faint target (marked "no") or a WDFS leg.
+
+**Test (FAST) exposures.** Neither the manual nor the training gives
+acquisition times. These are estimates: the S/N curve in `core/snr_etc.py`
+scaled to a white-light sum over one channel with FAST read noise (12 e-).
+Check them on the first targets and correct them here.
+
+| Target | FAST test exposure |
+|---|---|
+| Bright standards (V 10-12) | 2-5 s (a 60 s frame of V 10.4 is near saturation) |
+| WDFS legs (G 18), SNe r <= 19.5 | ~30 s |
+| SNe r 19.5-21 | 60-120 s |
+| SNe r > 21 | none: quick-extract the first SLOW science frame |
 
 Standards: the WDFS legs are in the timeline at fixed airmass bins
 (1.0-1.2, 1.5-1.74). They are mandatory; take them even if a science target
@@ -139,7 +186,8 @@ windows.
 ```bash
 python scripts/run_sheet.py --date 2026-12-15 \
     --api https://magnets-collab.onrender.com --key "$STUBBS_KEY" \
-    --notes nights/dec15_stage/notes.yaml --out-dir <package folder>
+    --notes nights/dec15_cuts_stage/notes.yaml \
+    --out-dir nights/dec15_cuts_stage/prod_check
 ```
 
 Still more than ~10 min behind after using that reserve, or a target lost:
@@ -201,14 +249,15 @@ rest of the IFU may still be usable.
 ```bash
 python -m orchestrator record-night --date 2026-12-15 \
     --observations <dir of *_mef.fits | the ObsLog .csv> \
-    --candidates nights/dec15_replay/ut20261215/candidates.csv
+    --candidates nights/dec15_cuts/ut20261215/candidates.csv
 ```
 
 ## Open questions for LCO
 
-- Is dither available? The manual (Mar 2026) describes it; the LLAMAS page
-  says "unavailable" since May 2.
+- Is dither available? The manual (Mar 2026) and the training describe it;
+  the LLAMAS page says "unavailable" since May 2. The plan uses Single.
 - Who coordinates sky flats with no support astronomer on the night?
 - Guide-star requirements for faint targets (manual: discuss with the TO).
-- Does the GUI's catalogue parser accept RA/Dec with 2-decimal seconds (its
-  example uses 1)? Check by loading the file in the afternoon.
+- Settled: the catalogue's Dec now has 1 decimal on the seconds (the
+  training showed the parser taking only SS.S); RA keeps 2. Still load
+  the file in the afternoon and check every line.

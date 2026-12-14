@@ -700,6 +700,27 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   has no SECURE_COOKIES, so the session cookie is not https-only; and the
   start command has no --workers 1, so uvicorn takes WEB_CONCURRENCY if
   Render sets it.
+- **LLAMAS training recording vs today (Dec 14, evening).** Akum watched the
+  support astronomer's Zoom walk-through (Wispr: "YAMAS Control GUI Observer
+  Training"). It shows GUI v1.0.x with 22 cameras, so Sep 2025 to Feb 2026;
+  the change log says all 24 cameras are back since 2026-09-23. Two
+  catalogue changes came out of it (pushed; the package is built locally,
+  and the site's llamas_csv export also goes to one-decimal Dec, no backups):
+  - `llamas_gui_catalog` writes Dec with ONE decimal on the seconds
+    (`dec_dms(places=1)`): the training showed the GUI parser taking only
+    SS.S for Dec, and LLAMAS headers write DD:MM:SS.S. RA keeps two. The TCS
+    catalogue is unchanged.
+  - The GUI catalogue now lists the backups after the night's pointings
+    (`backups=`), and `make_request_package` makes finder charts for them;
+    `plan_to_backup` carries the overflow's ra/dec. Checked on the local
+    replica (port 8903, demo key): 36 lines, backups after HILT600, every
+    Dec SS.S; a backup finder renders. Tests 617 passed, 4 skipped.
+  - The package in nights/dec15_package_cuts predates this: rebuild it in
+    the morning in any case (doc to-do suggested).
+  - docs/design/llamas-night-checklist.md updated: recording as a source and
+    what in it is stale, CCD-yellow expectations, don't sort the catalogue,
+    open every arc and flat, FAST test-exposure estimates (from the S/N
+    curve, unverified), stale stage paths fixed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

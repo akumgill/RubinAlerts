@@ -168,7 +168,8 @@ def plan_to_backup(plan: dict, queue: dict = None) -> list:
             n_exp, exp_sec = split_subexposures(q.get("exposure_minutes"))
         out.append({"name": name, "priority": o.get("tier", ""),
                     "mag": q.get("mag"), "n_exp": int(n_exp),
-                    "exp_sec": float(exp_sec), "is_standard": False})
+                    "exp_sec": float(exp_sec), "is_standard": False,
+                    "ra": o.get("ra"), "dec": o.get("dec")})
     return out
 
 
@@ -337,6 +338,16 @@ def main(argv=None) -> int:
     # in observing order, so the GUI's Catalog tab opens in the run sheet's
     # order: start standard first, a mid-night one at its UT, end one last
     pointings = timeline_with_standards(rows, std_rows)
+    queue = fetch_queue(args.api, args.key) if (args.api and args.key) else {}
+    meta["backup"] = plan_to_backup(plan, queue)
+    # Backups with a position: listed at the bottom of the LLAMAS GUI
+    # catalogue and given finder charts, so taking one mid-night needs no
+    # typing and no chart made on the spot.
+    backup_rows = [{"name": b["name"], "ra": b["ra"], "dec": b["dec"],
+                    "mag": b.get("mag"),
+                    "priority": f"backup {b.get('priority') or ''}".strip()}
+                   for b in meta["backup"]
+                   if b.get("ra") is not None and b.get("dec") is not None]
     cat_name = f"{stem}_catalog"
     with open(os.path.join(obsplan, cat_name), "w") as f:
         f.write(tcs_catalog(pointings, instrument=inst))
@@ -347,8 +358,9 @@ def main(argv=None) -> int:
         # ("Operating LLAMAS" v1.1.0, Catalogs).
         from orchestrator.obsfiles import llamas_gui_catalog
         with open(os.path.join(obsplan, f"{stem}_llamas.csv"), "w") as f:
-            f.write(llamas_gui_catalog(pointings))
-    made, missing = _write_finders(rows, finders, skip=args.no_finders)
+            f.write(llamas_gui_catalog(pointings, backups=backup_rows))
+    made, missing = _write_finders(rows + backup_rows, finders,
+                                   skip=args.no_finders)
     if missing:
         with open(os.path.join(finders, "README.txt"), "w") as f:
             f.write("No finder chart could be made for:\n"
@@ -360,12 +372,11 @@ def main(argv=None) -> int:
         meta["catalog_note"] = (
             "This is the LLAMAS GUI catalogue: copy it to "
             "/home/llamas-admin/images/catalogs on llamas1 and load it from the "
-            "Catalog tab. The same pointings in LCO TCS format are in "
-            f"{cat_name}. Standards carry Gaia proper motions in both.")
+            "Catalog tab. It lists the night's pointings in observing order, "
+            "then the backups. The night's pointings in LCO TCS format are "
+            f"in {cat_name}. Standards carry Gaia proper motions in both.")
     else:
         meta["catalog_file"] = cat_name
-    queue = fetch_queue(args.api, args.key) if (args.api and args.key) else {}
-    meta["backup"] = plan_to_backup(plan, queue)
     tex = request_package([plan_to_night(plan, queue)], meta)
 
     base = f"{inst}_{args.date.replace('-', '')}_{pi}"

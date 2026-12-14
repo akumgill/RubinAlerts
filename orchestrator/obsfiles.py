@@ -69,21 +69,26 @@ def ra_hms(ra_deg: float) -> str:
     return f"{hh:02d}:{mm:02d}:{ss:05.2f}"
 
 
-def dec_dms(dec_deg: float) -> str:
-    """Dec degrees -> ±DD:MM:SS.SS (catalog.cat convention, 2dp seconds)."""
+def dec_dms(dec_deg: float, places: int = 2) -> str:
+    """Dec degrees -> ±DD:MM:SS.SS (catalog.cat convention, 2dp seconds).
+
+    ``places`` sets the decimals on the seconds. The LLAMAS GUI catalogue
+    uses 1: its parser took only SS.S for Dec (LLAMAS training recording),
+    and LLAMAS's own headers write Dec as DD:MM:SS.S. 0.05" at most."""
     sign = "-" if dec_deg < 0 else "+"
     d = abs(dec_deg)
     dd = int(d)
     m = (d - dd) * 60.0
     mm = int(m)
     ss = (m - mm) * 60.0
-    if ss >= 59.995:
+    if ss >= 60.0 - 0.5 * 10.0 ** -places:   # carry, avoid '60.00'
         ss = 0.0
         mm += 1
         if mm == 60:
             mm = 0
             dd += 1
-    return f"{sign}{dd:02d}:{mm:02d}:{ss:05.2f}"
+    width = 3 + places if places > 0 else 2
+    return f"{sign}{dd:02d}:{mm:02d}:{ss:0{width}.{places}f}"
 
 
 def exp_str(row: dict) -> str:
@@ -224,7 +229,8 @@ def _gui_pm_fields(ra, dec, epoch, pmra, pmdec, to_epoch=2000.0):
 
 
 def llamas_gui_catalog(rows: list[dict],
-                       proper_motions: dict | None = None) -> str:
+                       proper_motions: dict | None = None,
+                       backups: list[dict] = ()) -> str:
     """Catalogue for the LLAMAS GUI's Catalog tab ("Operating LLAMAS" v1.1.0):
     CSV ``Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec ("/yr),Rot. angle,Rot. mode``,
     copied to /home/llamas-admin/images/catalogs on llamas1 (not uploaded to
@@ -233,17 +239,24 @@ def llamas_gui_catalog(rows: list[dict],
     ref/standard_proper_motions.csv; pass {} for none) gets its Gaia
     position (carried to 2000.0) and proper motion; everything else PM 0.
     Pass the planner's bright standards in ``rows`` too (the site plan's
-    ``standards``): they hold time in the plan but are not timeline rows."""
+    ``standards``): they hold time in the plan but are not timeline rows.
+
+    ``backups`` (rows with name/ra/dec) go after the night's pointings, so a
+    backup can be sent to the telescope without typing coordinates in the
+    middle of the night. The file stays in observing order with the backups
+    last: the old GUI sent the wrong target after a column sort, so the
+    order in the file is the order to use. RA keeps 2 decimals on the
+    seconds (0.01 s = 0.15"); Dec gets 1 (see dec_dms)."""
     pms = default_proper_motions() if proper_motions is None else proper_motions
     lines, seen = [LLAMAS_GUI_HEADER], set()
-    for r in rows:
+    for r in list(rows) + list(backups):
         name = catalog_name(r["name"])
         if name in seen:
             continue
         seen.add(name)
         ra, dec, pm_ra, pm_dec = _pm_position(name, r["ra"], r["dec"], pms)
-        lines.append(",".join((name, ra_hms(ra), dec_dms(dec), "2000",
-                               f"{pm_ra:.6f}", f"{pm_dec:.6f}", "0.0",
+        lines.append(",".join((name, ra_hms(ra), dec_dms(dec, places=1),
+                               "2000", f"{pm_ra:.6f}", f"{pm_dec:.6f}", "0.0",
                                LLAMAS_GUI_ROTATOR_MODE)))
     return "\n".join(lines) + "\n"
 

@@ -376,6 +376,14 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   showed P0 at 04:42 (airmass 1.26, in neither bin). A leg's window is now its
   START times (mid-visit in the bin, the planner's test; `_leg_window`). The
   site's 10-min grid can differ from the run sheet's latest start by a few min.
+- **Catalogues in observing order; package PDF backups fixed** (Dec 14): the
+  LLAMAS GUI catalogue and the TCS catalogue now put CD-34d241 first, LTT1020
+  before WDFS0956-38, HILT600 last (was: all three appended). Rebuilding the
+  package from the local server also fixed its PDF: the 10 backups read
+  "Spectrum: 3x0s" with no magnitude (the Dec 13 build could not read the
+  queue); now real exposures and mags. Previous zip at
+  scratchpad/Stubbs_Magellan_1215_2026.prev2.zip. /healthz now reports
+  commit + process start: stage only once it shows the pushed commit.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

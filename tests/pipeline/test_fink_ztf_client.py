@@ -108,6 +108,32 @@ def test_fetch_fresh_sn_reads_the_whole_window(monkeypatch):
     assert out.loc[0, "magnitude"] == 19.2             # brightest alert
 
 
+def test_fetch_fresh_sn_takes_best_sn_score_and_newest_tns_type(monkeypatch):
+    """The cut is on P(SN), so an object's SN score is its best over all
+    alerts, not the one on its best-Ia alert; the TNS type is the newest
+    non-blank one (it appears only on alerts after the classification)."""
+    def jd(mjd):
+        return mjd + _JD_TO_MJD
+    canned = pd.DataFrame([
+        {"i:objectId": "obj", "i:jd": jd(61250), "i:magpsf": 19.5, "i:fid": 1,
+         "i:ra": 100.0, "i:dec": -10.0, "d:snn_snia_vs_nonia": 0.9,
+         "d:snn_sn_vs_all": 0.05, "d:tns": ""},
+        {"i:objectId": "obj", "i:jd": jd(61258), "i:magpsf": 19.3, "i:fid": 2,
+         "i:ra": 100.0, "i:dec": -10.0, "d:snn_snia_vs_nonia": 0.6,
+         "d:snn_sn_vs_all": 0.8, "d:tns": "SN Ia"},
+    ])
+    client = FinkZTFClient()
+    monkeypatch.setattr(client, "query_sn_candidates",
+                        lambda finkclass, n=1000, **window: canned.copy())
+    out = client.fetch_fresh_sn_candidates(
+        mjd_now=61262.0, days_back=20, max_mag=20.5, dec_max=22.0,
+        classes=("SN candidate",))
+    assert out.loc[0, "ia_score"] == 0.9
+    assert out.loc[0, "sn_score"] == 0.8
+    assert out.loc[0, "tns_type"] == "SN Ia"
+    assert bool(out.loc[0, "tns_classified"]) is True
+
+
 # ---------------------------------------------------------------------------
 # cone_search on the ZTF portal (the bug this file was extended to cover):
 # the inherited Rubin cone_search sends `n` and no startdate, which returns

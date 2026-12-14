@@ -221,15 +221,26 @@ class FinkZTFClient(FinkLSSTClient):
         cat["tns_classified"] = cat["tns_type"].astype(bool) & (cat["tns_type"] != "")
 
         # Dedup by object, keeping the row with the best Ia score. A 30-day
-        # window holds several alerts per object, so freshness and brightness
-        # come from all of them: the newest detection and the brightest one.
+        # window holds several alerts per object, so freshness, brightness,
+        # P(SN) and the TNS type come from all of them: the newest detection,
+        # the brightest one, the best SN-vs-all score (the cut is on P(SN), and
+        # the best-Ia alert's own SN score can be near 0), and the newest
+        # non-blank TNS type (a classification only appears on later alerts).
         grp = cat.groupby("objectId")
         newest = grp["mjd"].max()
         brightest = grp["magnitude"].min()
+        best_sn = grp["sn_score"].max()
+        typed = cat[cat["tns_type"].astype(str) != ""]
+        tns_any = (typed.sort_values("mjd", ascending=False)
+                        .drop_duplicates(subset="objectId")
+                        .set_index("objectId")["tns_type"])
         cat = (cat.sort_values("ia_score", ascending=False, na_position="last")
                   .drop_duplicates(subset="objectId", keep="first"))
         cat["mjd"] = cat["objectId"].map(newest)
         cat["magnitude"] = cat["objectId"].map(brightest)
+        cat["sn_score"] = cat["objectId"].map(best_sn)
+        cat["tns_type"] = cat["objectId"].map(tns_any).fillna("")
+        cat["tns_classified"] = cat["tns_type"] != ""
 
         n0 = len(cat)
         fresh = cat["mjd"].ge(mjd_now - days_back)

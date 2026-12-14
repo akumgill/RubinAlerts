@@ -358,6 +358,19 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   times, the plan, targets, decisions (a)-(f) with the options table, running
   it, to-dos). Engineering history, the remote-observing procedure and the LCO
   questions moved to a second tab, "Operations and pipeline notes".
+- **10-min floor kept for Dec 15; reserve made usable** (8896a08, NOT pushed:
+  a push wipes prod, restage after). Scenario runs: floor 10 -> 12 SNe, 7 -> 13,
+  5 -> 15 (+amjw, amro (not vetted), ambc), 3 or 1 -> still 15, time sits idle.
+  The floor adds ~83 min over the ETC's asks. Akum's reasons to keep it on a
+  first self-driven night: pace (new target every ~19 min vs ~14 at 5 min),
+  margin on an optimistic ETC (no host light, r>21 extrapolated, S/N 10 is a
+  guess), and slack for slower remote acquisitions than with Yuri. The run
+  sheet now has a "Shorten to" column (2x ETC, >= 3 min, three frames) on
+  bright targets only, ~50 min of reserve; rule 4 and the checklist use it
+  before re-planning. Measure the real per-switch overhead from the Dec 15
+  ObsLog and revisit the floor. LLAMAS manual gives NO standard-star exposure;
+  the bright 1x60 s is the collaboration's, and a V~10.5 star may saturate,
+  so take one FAST look on CD-34d241 first (aim 40-50k ADU peak).
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

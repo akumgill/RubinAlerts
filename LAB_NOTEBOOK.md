@@ -358,8 +358,8 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   times, the plan, targets, decisions (a)-(f) with the options table, running
   it, to-dos). Engineering history, the remote-observing procedure and the LCO
   questions moved to a second tab, "Operations and pipeline notes".
-- **10-min floor kept for Dec 15; reserve made usable** (8896a08, NOT pushed:
-  a push wipes prod, restage after). Scenario runs: floor 10 -> 12 SNe, 7 -> 13,
+- **10-min floor kept for Dec 15; reserve made usable** (8896a08, pushed with
+  4acb951; Akum restaged 28/28 + 4/4, prod run sheet identical to the package). Scenario runs: floor 10 -> 12 SNe, 7 -> 13,
   5 -> 15 (+amjw, amro (not vetted), ambc), 3 or 1 -> still 15, time sits idle.
   The floor adds ~83 min over the ETC's asks. Akum's reasons to keep it on a
   first self-driven night: pace (new target every ~19 min vs ~14 at 5 min),

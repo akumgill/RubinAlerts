@@ -81,6 +81,7 @@ PASSTHROUGH_COLUMNS = {
     'z_tns':            _first_notblank,
     'tns_name_xm':      _first_notblank,
     'tns_type_xm':      _first_notblank,
+    'tns_type_ztf':     _first_notblank,   # Fink-ZTF d:tns spectroscopic type
     'gcvs_type_xm':     _first_notblank,
     'vsx_type_xm':      _first_notblank,
     'simbad_otype_xm':  _first_notblank,

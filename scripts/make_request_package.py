@@ -327,12 +327,14 @@ def main(argv=None) -> int:
     # hold time in the plan but are not timeline rows. Standards get Gaia
     # proper motions (ref/standard_proper_motions.csv) in both catalogues.
     std_rows = planner_standard_rows(plan, args.date)
-    pointings = rows + std_rows
+    # in observing order, so the GUI's Catalog tab opens in the run sheet's
+    # order: start standard first, a mid-night one at its UT, end one last
+    pointings = timeline_with_standards(rows, std_rows)
     cat_name = f"{stem}_catalog"
     with open(os.path.join(obsplan, cat_name), "w") as f:
         f.write(tcs_catalog(pointings, instrument=inst))
     with open(os.path.join(obsplan, f"{stem}_timeline"), "w") as f:
-        f.write(night_plan(timeline_with_standards(rows, std_rows)))
+        f.write(night_plan(pointings))
     if inst.upper() == "LLAMAS":
         # The LLAMAS GUI loads its own CSV from llamas1, not LCO's upload
         # ("Operating LLAMAS" v1.1.0, Catalogs).

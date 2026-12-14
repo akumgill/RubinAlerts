@@ -98,8 +98,9 @@ def write_timeline(plan: ObsPlan, path: str) -> None:
 
 
 def _catalog_rows(plan: ObsPlan) -> list:
-    """Pointings in observing order: start standard, scheduled targets,
-    mid-night standards, backups, end standard. Degrees throughout."""
+    """Pointings in observing order: start standard, scheduled targets with
+    each mid-night standard at its time, backups, end standard. Degrees
+    throughout."""
     from astropy.coordinates import SkyCoord
     import astropy.units as u
 
@@ -110,9 +111,17 @@ def _catalog_rows(plan: ObsPlan) -> list:
     rows = []
     if plan.standards_start:
         rows.append(std_row(plan.standards_start))
-    rows += [{'name': e.target.name, 'ra': e.target.ra_deg,
-              'dec': e.target.dec_deg} for e in plan.scheduled]
-    rows += [std_row(s) for s in (plan.standards_mid or [])]
+    mids = sorted(plan.standards_mid or [],
+                  key=lambda s: s['time'].mjd if s.get('time') is not None else 0)
+    k = 0
+    for e in plan.scheduled:
+        while (k < len(mids) and mids[k].get('time') is not None
+               and e.start is not None and mids[k]['time'].mjd <= e.start.mjd):
+            rows.append(std_row(mids[k]))
+            k += 1
+        rows.append({'name': e.target.name, 'ra': e.target.ra_deg,
+                     'dec': e.target.dec_deg})
+    rows += [std_row(s) for s in mids[k:]]
     rows += [{'name': t.name, 'ra': t.ra_deg, 'dec': t.dec_deg}
              for t in plan.backup]
     if plan.standards_end:

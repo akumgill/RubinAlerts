@@ -109,12 +109,13 @@ def llamas_catalog_csv(dash: dict) -> str:
     on llamas1 and load it in the Catalog tab."""
     from orchestrator.obsfiles import llamas_gui_catalog
     plan = dash.get("plan", {})
-    rows = [{"name": e["target"], "ra": e["ra"], "dec": e["dec"]}
-            for e in plan.get("timeline", [])
-            if e.get("ra") is not None and e.get("dec") is not None]
-    rows += [{"name": s["name"], "ra": s["ra"], "dec": s["dec"]}
-             for s in plan.get("standards", []) or []]
-    return llamas_gui_catalog(rows)
+    # observing order (plan_rows), so the GUI's Catalog tab opens in the run
+    # sheet's order: start standard first, a mid-night one at its UT, end last
+    rows = [{"name": r[-1].get("name") if r[0] == "std" else r[-1]["target"],
+             "ra": r[-1].get("ra"), "dec": r[-1].get("dec")}
+            for r in plan_rows(plan)]
+    return llamas_gui_catalog([r for r in rows if r["name"]
+                               and r["ra"] is not None and r["dec"] is not None])
 
 
 # ---------------------------------------------------------------------------

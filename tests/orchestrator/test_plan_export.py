@@ -62,6 +62,24 @@ def test_llamas_catalog_export_is_the_gui_csv_with_planner_standards():
     assert ltt[7] == "EQU" and float(ltt[4]) > 0.02    # 0.311"/yr -> s/yr
 
 
+def test_llamas_catalog_lists_standards_in_observing_order():
+    """The GUI's Catalog tab opens in file order, so the catalogue follows
+    the run sheet: start standard first, a mid-night one before the first
+    visit after it, the end one last."""
+    dash = _dash()
+    dash["plan"]["instrument"] = "LLAMAS"
+    dash["plan"]["timeline"].append(
+        {"utc": "05:00-05:30", "target": "SN-B", "program": "CfA-Villar",
+         "tier": "P1", "ra": 20.0, "dec": -5.0, "mag": 19.0, "exp_min": 30})
+    dash["plan"]["standards"] = [
+        {"name": "CD-34d241", "role": "start", "ra": 10.4454, "dec": -33.6524},
+        {"name": "LTT1020", "role": "mid", "utc": "04:42", "ra": 28.707, "dec": -27.4749},
+        {"name": "HILT600", "role": "end", "ra": 101.3057, "dec": 2.1374}]
+    out = plan_export.catalog_text(dash).strip().splitlines()
+    assert [l.split(",")[0] for l in out[1:]] == [
+        "CD-34d241", "SN-A", "LTT1020", "SN-B", "HILT600"]
+
+
 def test_sheets_list_the_planners_bright_standards_in_time_order():
     """The print sheet and CSV carry the planner's bright standards where they
     fall in the night: start first, a mid-night one before the first visit

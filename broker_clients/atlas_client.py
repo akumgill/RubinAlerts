@@ -35,6 +35,11 @@ ATLAS_POLL_TIMEOUT_SEC = 300
 ATLAS_BATCH_POLL_TIMEOUT_SEC = 1800  # 30 min for large batches
 ATLAS_BATCH_SIZE = 100  # server limit per radeclist POST
 ATLAS_MJD_MIN = 57000  # ~July 2015
+# Batch results are kept on disk for a few hours so a rerun on the same day
+# (the 09:30 daily run, then a manual regeneration) does not queue the same
+# forced photometry again: ATLAS works through one user's tasks at ~15 s each.
+ATLAS_CACHE_DIR = os.path.expanduser('~/.cache/RubinAlerts/atlas')
+ATLAS_CACHE_HOURS = 12.0
 
 ATLAS_NUMERIC_COLS = [
     'MJD', 'm', 'dm', 'uJy', 'duJy', 'RA', 'Dec', 'chi/N',
@@ -449,8 +454,34 @@ class AtlasClient:
     # ------------------------------------------------------------------
 
     def fetch_batch_photometry(self, targets: List[Tuple[str, float, float]],
-                               mjd_min: Optional[float] = None
+                               mjd_min: Optional[float] = None,
+                               cache_dir: Optional[str] = ATLAS_CACHE_DIR,
+                               max_age_hours: float = ATLAS_CACHE_HOURS
                                ) -> Dict[str, Dict[str, pd.DataFrame]]:
+        """Batch forced photometry, reusing results under ``max_age_hours``
+        old from ``cache_dir`` (None turns the cache off). See
+        :meth:`_fetch_batch_uncached` for the server side."""
+        cached, todo = {}, []
+        for oid, ra, dec in targets:
+            hit = (_atlas_cache_get(cache_dir, ra, dec, mjd_min, max_age_hours)
+                   if cache_dir else None)
+            if hit is not None:
+                cached[oid] = hit
+            else:
+                todo.append((oid, ra, dec))
+        if cached:
+            logger.info("ATLAS: %d of %d targets from the cache (< %.0f h old)",
+                        len(cached), len(targets), max_age_hours)
+        fresh = self._fetch_batch_uncached(todo, mjd_min=mjd_min) if todo else {}
+        if cache_dir:
+            for oid, ra, dec in todo:
+                if oid in fresh:
+                    _atlas_cache_put(cache_dir, ra, dec, mjd_min, fresh[oid])
+        return {**cached, **fresh}
+
+    def _fetch_batch_uncached(self, targets: List[Tuple[str, float, float]],
+                              mjd_min: Optional[float] = None
+                              ) -> Dict[str, Dict[str, pd.DataFrame]]:
         """Batch fetch ATLAS photometry for multiple targets.
 
         Submits coordinates in batches of 100 via the radeclist API,
@@ -626,3 +657,36 @@ class AtlasClient:
             logger.info(f"ATLAS light curve: {len(df)} points")
             return df
         return None
+
+
+# ----------------------------------------------------------------------
+# On-disk cache of batch results
+# ----------------------------------------------------------------------
+
+def _atlas_cache_path(cache_dir, ra, dec, mjd_min):
+    return os.path.join(cache_dir, f"{float(ra):.5f}_{float(dec):+.5f}_"
+                                   f"{int(mjd_min or 0)}.pkl")
+
+
+def _atlas_cache_get(cache_dir, ra, dec, mjd_min, max_age_hours):
+    path = _atlas_cache_path(cache_dir, ra, dec, mjd_min)
+    try:
+        if time.time() - os.path.getmtime(path) > max_age_hours * 3600:
+            return None
+        return pd.read_pickle(path)
+    except Exception:
+        return None
+
+
+def _atlas_cache_put(cache_dir, ra, dec, mjd_min, by_filter):
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        pd.to_pickle(by_filter, _atlas_cache_path(cache_dir, ra, dec, mjd_min))
+        # entries older than three days are never read again
+        cutoff = time.time() - 3 * 86400
+        for name in os.listdir(cache_dir):
+            f = os.path.join(cache_dir, name)
+            if name.endswith('.pkl') and os.path.getmtime(f) < cutoff:
+                os.remove(f)
+    except Exception as e:
+        logger.debug("ATLAS cache write failed: %s", e)

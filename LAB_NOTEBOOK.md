@@ -100,7 +100,53 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     audit star/long-baseline drops; z for faint Rubin (needs a science
     call); ZTF cut on P(Ia) but Rubin on P(SN); thin ZTF light curves (135
     of 356 fail < 5 pts S/N > 5); cross-night memory; build funnel history.
-  - All uncommitted at time of writing; suite 481 passed.
+  - Committed and pushed as df22eb5.
+- **Pipeline queue, worked the same evening** (plan doc "Pipeline queue";
+  items 3, 6-9 as forks in worktrees, merged one at a time; suite 528):
+  - z_best (1f8ca07): every Rubin finalist had z_best NaN, so V(z) was the
+    unknown-z median (0.085). The selection z now reaches z_best, and a
+    photo-z with error > 0.3 (`WIDE_MAX_PHOTOZ_ERR`) counts as no z
+    (0.88 +- 0.62 and 1.78 +- 1.41 were driving ranks).
+  - Host morphology (item 3): Step 4 reads the LS DR10 Tractor host that
+    the photo-z lookup picks (`host_galaxy/ls_morphology.py`; type, Sersic,
+    dereddened colour, offset in half-light radii; props cached with the
+    photo-z lookup). Unknown 49/75 -> 2/75 (both off-footprint). w_host only
+    feeds merit, so the plan order is unchanged. Open: 1" nuclear cut flags
+    22/35 Rubin (median offset 0.71" = 0.95 r_e); observed-frame colours make
+    32/35 Rubin hosts "red".
+  - Thin ZTF light curves (item 8): not a truncation; Fink's public ZTF
+    stream has few alerts per object (all S/N > 5; ndethist counts
+    non-public detections). The gap was ATLAS, built only from Rubin light
+    curves. ZTF-only objects whose light curve fails the fit gate now get
+    ATLAS forced photometry, brightest first, <= 100 (`ATLAS_MAX_EXTRA`;
+    ATLAS runs ~15 s per task against a 30-min poll timeout). Sample of 25:
+    0 -> 16 pass the gate. ZTF upper limits and IPAC forced photometry not
+    used.
+  - P(SN) cut (items 6+7, Akum's call): both surveys cut on P(SN); TNS SN
+    type passes at any score, other TNS types (AGN, TDE, CV...) dropped;
+    Fink-ZTF P(Ia) feeds w_iaspec only. Fink-ZTF dedup now takes the best
+    snn_sn_vs_all over an object's alerts and its newest non-blank TNS type
+    (the best-Ia alert's own SN score was ~0 for 51 objects). ALeRCE: the
+    freshness check runs first (indexed max(firstmjd), 0.2 s) and skips the
+    candidate query; the photometry fallback stays as archival (it supplies
+    the 1,500-3,000 d baselines that flag AGN).
+  - Cross-night memory (item 9): `nights/target_ledger.json` holds observed
+    time only; run_tonight annotates `ledger_*` columns and moves satisfied
+    rows last; after the night `python -m orchestrator record-night` fills
+    it from FITS headers or the site's observations export (frames on
+    ut20261216 for the night of Dec 15). Open: epoch cadence per phase.
+  - Star / long-baseline audit (item 4): both right. 140 "on a star":
+    93 Gaia parallax/proper motion, 34 M-dwarf colours (g-r 1.47, r-z 1.9:
+    flares), ~10 Gaia stellar locus, 2 WISE AGN colours, 1 ambiguous. 14
+    long-lived: 5 archival ZTF 1,500-3,000 d, the rest 100-1,000 Rubin
+    detections over ~300 d; one borderline (155 d, 18 points).
+  - SALT rescue cap 30 -> 300 (8b41fb7): the cap ran out in the Rubin part
+    of the loop, so 130 of 152 "no acceptable fit" (mostly ZTF) got no SALT
+    attempt; a SALT fit is ~0.2 s. Now warns when it binds.
+  - `scripts/vet_targets.py`: one page per target (light curve, LS cutout
+    with host, ranking inputs, verdict line) -> `vet_<night>.pdf`.
+  - Baseline for the funnel history: nights/dec15_main (df22eb5): Rubin
+    2,825 -> 116 fit -> 35 -> 17 of top 30 -> 12 of 18 scheduled.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

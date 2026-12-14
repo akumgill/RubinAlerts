@@ -176,3 +176,30 @@ def test_ztf_only_bright_candidate_goes_to_atlas(monkeypatch):
     rt.fetch_and_fit(_RecordingFink(), cands, mjd_now=61265,
                      fetch_ztf=False, fetch_atlas=True)
     assert [d for d, _, _ in _RecordingAtlas.targets] == ["329.79_1.36"]
+
+
+def test_atlas_batch_results_are_cached(tmp_path, monkeypatch):
+    """A rerun within the cache age reuses ATLAS results instead of queueing
+    the same forced photometry again."""
+    from broker_clients import atlas_client as ac
+    calls = []
+
+    def fake_uncached(self, targets, mjd_min=None):
+        calls.append([t[0] for t in targets])
+        return {oid: {"c": pd.DataFrame({"MJD": [61380.0], "uJy": [50.0]})}
+                for oid, _, _ in targets if oid != "empty"}
+
+    monkeypatch.setattr(ac.AtlasClient, "_fetch_batch_uncached", fake_uncached)
+    client = ac.AtlasClient.__new__(ac.AtlasClient)
+    targets = [("a", 10.0, -5.0), ("empty", 11.0, -5.0)]
+    first = client.fetch_batch_photometry(targets, mjd_min=61359,
+                                          cache_dir=str(tmp_path))
+    second = client.fetch_batch_photometry(targets, mjd_min=61359,
+                                           cache_dir=str(tmp_path))
+    assert calls == [["a", "empty"], ["empty"]]   # 'a' served from the cache
+    assert list(first) == list(second) == ["a"]
+    assert second["a"]["c"]["uJy"].iloc[0] == 50.0
+    # a different start date is a different request
+    client.fetch_batch_photometry(targets[:1], mjd_min=61360,
+                                  cache_dir=str(tmp_path))
+    assert calls[-1] == ["a"]

@@ -184,3 +184,32 @@ def test_enqueue_standards_defaults_to_a_reserved_tier():
             args = None
     src = open(os.path.join(repo, "scripts", "enqueue_standards.py")).read()
     assert '"--priority", default="P0"' in src, "ladder default must reserve legs"
+
+
+def test_dashboard_window_of_an_airmass_leg_is_its_bin():
+    """A WDFS leg is observable only inside its airmass bin, which may run past
+    the site limit, and a bin crossed twice shows the run holding the slot."""
+    from api.scheduler_bridge import _obs_window
+    labels = [f"0{h}:{m}0" for h in range(1, 8) for m in range(6)]  # 01:00..07:50
+    # rises then sets: 1.9 -> 1.0 at the middle -> 1.9
+    n = len(labels)
+    am = [round(1.0 + 0.9 * abs(i - n // 2) / (n // 2), 2) for i in range(n)]
+    sci = _obs_window(am, labels, 1.6)
+    assert sci["window_flag"] != "leg"
+    low = _obs_window(am, labels, 1.6, leg_bin=(1.0, 1.2))
+    assert low["window_flag"] == "leg"
+    assert all(1.0 <= a <= 1.2 for a, lab in zip(am, labels)
+               if low["obs_start"] <= lab <= low["obs_end"])
+    # 1.5-1.74 is crossed rising and setting; beyond the 1.6 site limit too
+    rising = _obs_window(am, labels, 1.6, leg_bin=(1.5, 1.74))
+    setting = _obs_window(am, labels, 1.6, leg_bin=(1.5, 1.74), prefer="07:00")
+    assert rising["obs_end"] < "04:00" < setting["obs_start"]
+    assert max(a for a, lab in zip(am, labels)
+               if rising["obs_start"] <= lab <= rising["obs_end"]) > 1.6
+    # the planner checks a leg at mid-visit: a 20-min visit may start 10 min
+    # (one grid step) before the star enters the bin
+    early = _obs_window(am, labels, 1.6, leg_bin=(1.0, 1.2), half_visit_min=10)
+    assert labels.index(early["obs_start"]) == labels.index(low["obs_start"]) - 1
+    assert "start" in early["window_note"] and "1.0-1.2" in early["window_note"]
+    never = _obs_window(am, labels, 1.6, leg_bin=(2.0, 2.5))
+    assert never["window_flag"] == "none" and never["obs_start"] is None

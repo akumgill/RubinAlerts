@@ -108,7 +108,18 @@ function objLink(name, ra, dec) {
 const idOf = (t) => (t.id != null ? t.id : t.name);
 // observability-window flag: colour-codes whether a target is leaving early,
 // rising late, or flexible — the "when do I actually have to do this" cue.
-const WFLAGCOL = { early: "var(--copper)", late: "#3d6ea5", flexible: "var(--ok)", none: "var(--err)" };
+const WFLAGCOL = { early: "var(--copper)", late: "#3d6ea5", flexible: "var(--ok)", none: "var(--err)", leg: "var(--copper)" };
+// A standard's airmass leg (airmass_min/max set) counts only inside its own
+// bin, which may run past the site limit; everything else, below the limit.
+const hasBin = (t) => t.airmass_min != null || t.airmass_max != null;
+const inBin = (t, am) => am != null &&
+  am >= (t.airmass_min ?? 1) && am <= (t.airmass_max ?? Infinity);
+// "Can start now": a leg uses the server's start window (the planner checks it
+// at mid-visit, so the window opens before the star enters the bin).
+const startable = (t, am, hhmm, limit) => hasBin(t)
+  ? !!(t.obs_start && t.obs_end) &&
+    nightMin(t.obs_start) <= nightMin(hhmm) && nightMin(hhmm) <= nightMin(t.obs_end)
+  : am != null && am <= limit;
 const windowFlag = (flag, note) =>
   note ? `<span class="wflag" style="color:${WFLAGCOL[flag] || "var(--faint)"}">${esc(note)}</span>` : "";
 
@@ -633,10 +644,11 @@ function renderRightNow() {
   const ax = (i) => ML + (N > 1 ? i / (N - 1) : 0) * PW;
   const ay = (a) => MT + (Math.min(YMAX, Math.max(1, a)) - 1) / (YMAX - 1) * PH;
 
-  function tracePath(am) {
+  function tracePath(am, t) {
     let d = "", pen = false;
     (am || []).forEach((v, i) => {
-      if (v == null || v > YMAX) { pen = false; return; }
+      // a leg is drawn only inside its airmass bin, so its curve is its window
+      if (v == null || v > YMAX || (t && hasBin(t) && !inBin(t, v))) { pen = false; return; }
       d += (pen ? "L" : "M") + ax(i).toFixed(1) + " " + ay(v).toFixed(1) + " ";
       pen = true;
     });
@@ -654,7 +666,7 @@ function renderRightNow() {
   svg += `<line class="limit" x1="${ML}" y1="${ay(LIMIT)}" x2="${AMW - MR}" y2="${ay(LIMIT)}"/>` +
     `<text x="${AMW - MR}" y="${ay(LIMIT) - 3}" text-anchor="end" style="font:.62rem var(--mono);fill:var(--err,#b3402e)">airmass ${LIMIT} limit</text>`;
   DATA.targets.forEach((t) => {
-    const d = tracePath(t.airmass);
+    const d = tracePath(t.airmass, t);
     if (d) svg += `<path class="trace" data-name="${esc(t.name)}" stroke="${RAW[t.program]}" d="${d}"></path>`;
   });
   svg += `<line class="cursor" id="cursor" x1="${ax(0)}" y1="${MT}" x2="${ax(0)}" y2="${MT + PH}"></line>`;
@@ -694,7 +706,7 @@ function renderRightNow() {
     cur.setAttribute("x1", x); cur.setAttribute("x2", x);
     const elig = DATA.targets
       .map((t) => ({ t, am: t.airmass ? t.airmass[i] : null }))
-      .filter((o) => o.am != null && o.am <= LIMIT)
+      .filter((o) => startable(o.t, o.am, GRID[i], LIMIT))
       .sort((a, b) => order[a.t.tier] - order[b.t.tier] || (a.t.exp_est - b.t.exp_est) || a.am - b.am);
     const eset = new Set(elig.map((o) => o.t.name));
     const top = new Set(elig.slice(0, 3).map((o) => o.t.name));
@@ -704,7 +716,7 @@ function renderRightNow() {
       p.classList.toggle("up", eset.has(n) && !top.has(n));
     });
     $("rnhead").innerHTML =
-      `<b>${elig.length}</b> targets observable at <b>${esc(GRID[i])} UT</b>, ranked by priority then how quickly they can be done. "In plan" = already in tonight's sequence.`;
+      `<b>${elig.length}</b> targets observable at <b>${esc(GRID[i])} UT</b>, ranked by priority then how quickly they can be done. A WDFS leg shows only while it can start inside its own airmass bin. "In plan" = already in tonight's sequence.`;
     $("rnpanel").innerHTML = elig.length
       ? elig.map((o, k) => {
           const t = o.t;
@@ -714,7 +726,7 @@ function renderRightNow() {
           return `<div class="rn-card ${k < 3 ? "top" : ""} ${t.name === pinned ? "pinned" : ""}" data-name="${esc(t.name)}" style="border-left-color:${RAW[t.program]}">
             <span class="rn-rank">${k + 1}</span>${chip(t.tier)}
             <div class="rn-main"><span class="nm">${esc(t.name)}</span>
-              <div class="sub"><span>${esc(t.program)}</span><span>airmass ${o.am.toFixed(2)}</span><span>r ${t.mag == null ? "—" : esc(t.mag)}</span><span>~${esc(t.exp_est)}m</span><span>${inplan}</span></div>
+              <div class="sub"><span>${esc(t.program)}</span><span>airmass ${o.am == null ? "—" : o.am.toFixed(2)}</span><span>r ${t.mag == null ? "—" : esc(t.mag)}</span><span>~${esc(t.exp_est)}m</span><span>${inplan}</span></div>
             </div></div>`;
         }).join("")
       : '<div class="rn-head">Nothing above the airmass limit at this moment.</div>';

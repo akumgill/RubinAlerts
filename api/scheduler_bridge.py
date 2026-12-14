@@ -607,7 +607,21 @@ def airmass_grid(service, plan: dict, date: str, instrument: str,
     return labels, targets
 
 
-def _obs_window(airmass, labels, limit) -> dict:
+def _night_min(hhmm: str) -> int:
+    """Minutes after 12:00 UT, so times through the night increase."""
+    h, m = (int(x) for x in hhmm.split(":"))
+    return (h * 60 + m - 720) % 1440
+
+
+def _span_minutes(a: str, b: str) -> float:
+    try:
+        return float(_night_min(b) - _night_min(a))
+    except ValueError:
+        return 0.0
+
+
+def _obs_window(airmass, labels, limit, leg_bin=None, prefer=None,
+                half_visit_min=0.0) -> dict:
     """Turn an airmass track into an observability window, so the plan can show
     the observer their *freedom* (when a target is up, when it's best, when it
     leaves) instead of a single pinned clock slot. This is the flexibility the
@@ -616,8 +630,16 @@ def _obs_window(airmass, labels, limit) -> dict:
     Returns start/end/best labels, the minimum airmass, and a human note +
     category flag: 'early' (sets during the night → do it first), 'late' (rises
     late), 'flexible' (up most of the night), or 'none' (never above the limit).
+
+    ``leg_bin`` = (lo, hi) for a standard's airmass leg: the window is when the
+    leg can START so that mid-visit (``half_visit_min`` later) the star is
+    inside that bin (flag 'leg'); the site limit does not apply. A star can
+    cross a bin twice (rising and setting); the crossing holding ``prefer``
+    (the scheduled start, "HH:MM"), else the first, is shown.
     """
     n = len(labels)
+    if leg_bin is not None:
+        return _leg_window(airmass, labels, leg_bin, prefer, half_visit_min)
     obs = [i for i, a in enumerate(airmass) if a is not None and a <= limit]
     if not obs:
         finite = [a for a in airmass if a is not None]
@@ -642,6 +664,47 @@ def _obs_window(airmass, labels, limit) -> dict:
             "window_note": note, "window_flag": flag}
 
 
+def _leg_window(airmass, labels, leg_bin, prefer=None, half_visit_min=0.0) -> dict:
+    """Start-time window of one airmass leg. See _obs_window."""
+    lo, hi = leg_bin
+
+    def fmt(x):
+        if not math.isfinite(x):
+            return "up"
+        s = f"{x:.2f}".rstrip("0")
+        return s + "0" if s.endswith(".") else s
+    tag = f"{fmt(lo)}-{fmt(hi)}" if math.isfinite(hi) else f"{fmt(lo)}+"
+    inside = [i for i, a in enumerate(airmass) if a is not None and lo <= a <= hi]
+    if not inside:
+        finite = [a for a in airmass if a is not None]
+        return {"obs_start": None, "obs_end": None, "obs_best": None,
+                "min_airmass": (round(min(finite), 2) if finite else None),
+                "window_note": f"never in its airmass {tag} bin tonight",
+                "window_flag": "none"}
+    runs, cur = [], [inside[0]]
+    for i in inside[1:]:
+        if i == cur[-1] + 1:
+            cur.append(i)
+        else:
+            runs.append(cur)
+            cur = [i]
+    runs.append(cur)
+    step = (_span_minutes(labels[0], labels[1]) if len(labels) > 1 else 10.0) or 10.0
+    k = int(round(half_visit_min / step))
+    run = runs[0]
+    if prefer and len(runs) > 1:
+        p = min(range(len(labels)),
+                key=lambda i: abs(_night_min(labels[i]) - _night_min(prefer))) + k
+        run = min(runs, key=lambda r: 0 if r[0] <= p <= r[-1]
+                  else min(abs(p - r[0]), abs(p - r[-1])))
+    first, last = max(0, run[0] - k), max(0, run[-1] - k)
+    best = min(run, key=lambda i: airmass[i])
+    return {"obs_start": labels[first], "obs_end": labels[last],
+            "obs_best": labels[max(0, best - k)], "min_airmass": round(airmass[best], 2),
+            "window_note": f"airmass {tag} leg: start {labels[first]}-{labels[last]}",
+            "window_flag": "leg"}
+
+
 def _target_row(t, airmass, plan, sched, over, estimate_exposure_minutes,
                 labels=None, airmass_limit=1.6) -> dict:
     """One dashboard target record (matches the frontend's expected shape)."""
@@ -649,7 +712,18 @@ def _target_row(t, airmass, plan, sched, over, estimate_exposure_minutes,
               else "overflow" if t.name in over else "queued")
     sched_utc = next((e["utc"] for e in plan.get("timeline", [])
                       if e["target"] == t.name), None)
-    window = _obs_window(airmass, labels or [], airmass_limit)
+    # A standard's airmass leg is observable only inside its own bin, which
+    # may run past the site limit (the planner allows legs up to the ADC limit).
+    # The planner checks a leg at mid-visit, so its window is given as START
+    # times: the in-bin span moved earlier by half the planned visit.
+    lo, hi = t.airmass_min, t.airmass_max
+    leg_bin = ((lo if math.isfinite(lo) else 1.0,
+                hi if math.isfinite(hi) else float("inf"))
+               if (math.isfinite(lo) or math.isfinite(hi)) else None)
+    span = (sched_utc or "").split("-")
+    half = (_span_minutes(span[0], span[1]) / 2) if len(span) == 2 else 0.0
+    window = _obs_window(airmass, labels or [], airmass_limit, leg_bin=leg_bin,
+                         prefer=span[0] or None, half_visit_min=half)
     return {
         "program": t.program,
         "name": t.name,

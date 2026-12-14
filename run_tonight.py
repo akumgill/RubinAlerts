@@ -1621,7 +1621,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                   prefilter_min_sources=0, use_salt=False, redshifts=None,
                   max_rise_time=30.0, max_phase_days=25.0,
                   max_baseline_days=150.0, ebv_lookup=None,
-                  salt_rescue_cap=30):
+                  salt_rescue_cap=300):
     """Fetch light curves from all surveys and run peak fitting for each candidate.
 
     Two-pass approach:
@@ -1955,6 +1955,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
     fit_drops = {}  # reason -> [did, ...] for the funnel ledger
     funnel.register(candidates_df)
     n_salt_rescues = 0  # tier-2 SALT attempts spent (capped at salt_rescue_cap)
+    n_rescue_skipped = 0  # failing objects that got no SALT attempt (cap hit)
     for i, did in enumerate(dia_ids):
         def _skip(reason, _did=did):
             fit_drops.setdefault(reason, []).append(_did)
@@ -2049,8 +2050,11 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         if use_salt and HAS_SNCOSMO:
             is_rescue = (generic_method == 'none')
             if is_rescue and n_salt_rescues >= salt_rescue_cap:
-                logger.debug("  SALT rescue cap (%d) reached — not attempting",
-                             salt_rescue_cap)
+                if n_rescue_skipped == 0:
+                    logger.warning("  SALT rescue cap (%d) reached: later "
+                                   "objects failing the Villar/parabola gate "
+                                   "get no SALT attempt", salt_rescue_cap)
+                n_rescue_skipped += 1
             else:
                 if is_rescue:
                     n_salt_rescues += 1
@@ -2177,7 +2181,9 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
             logger.info("  No good peak fit [%s]", survey_str)
 
     funnel.record('light-curve quality + fit', list(results), inp=list(dia_ids),
-                  drops=fit_drops)
+                  drops=fit_drops,
+                  note=(f'SALT rescues {n_salt_rescues} (cap {salt_rescue_cap}), '
+                        f'{n_rescue_skipped} skipped at the cap'))
     return results
 
 
@@ -3683,9 +3689,13 @@ def main():
     parser.add_argument('--no-salt', action='store_true',
                         help='Disable SALT2 template fitting (overrides the '
                              'wide-mode default and --use-salt)')
-    parser.add_argument('--salt-rescue-cap', type=int, default=30,
+    # 300 does not bind in wide mode (~180 rescue attempts on Dec 15). At 30
+    # it ran out on the first, Rubin, part of the loop, so 130 ZTF objects
+    # that failed the Villar/parabola gate never got a SALT attempt; a SALT
+    # fit costs ~0.2 s.
+    parser.add_argument('--salt-rescue-cap', type=int, default=300,
                         help='Max SALT rescue fits per run for objects that '
-                             'failed the Villar/parabola gate (default: 30)')
+                             'failed the Villar/parabola gate (default: 300)')
     parser.add_argument('--no-redshift', action='store_true',
                         help='Skip NED redshift queries')
 

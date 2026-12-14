@@ -130,10 +130,21 @@ app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET,
                    same_site="lax", https_only=_SECURE_COOKIES)
 
 
+# When this process started and which commit it runs (Render sets
+# RENDER_GIT_COMMIT). The queue lives in this process's disk with no persistent
+# volume, so a deploy starts empty: staging must come after "started" of the
+# live commit, and an unchanged "started" afterwards shows it stuck.
+_STARTED_UTC = __import__("datetime").datetime.now(
+    __import__("datetime").timezone.utc).isoformat(timespec="seconds")
+
+
 @app.get("/healthz")
 def healthz():
-    """Unauthenticated liveness probe (Render health check)."""
-    return {"ok": True}
+    """Unauthenticated liveness probe (Render health check), plus the running
+    commit and start time so a restage can be timed against a deploy."""
+    return {"ok": True,
+            "commit": (os.environ.get("RENDER_GIT_COMMIT") or "")[:7] or None,
+            "started": _STARTED_UTC}
 
 
 @app.get("/v1/programs")

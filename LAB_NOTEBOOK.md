@@ -371,6 +371,11 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   ObsLog and revisit the floor. LLAMAS manual gives NO standard-star exposure;
   the bright 1x60 s is the collaboration's, and a V~10.5 star may saturate,
   so take one FAST look on CD-34d241 first (aim 40-50k ADU peak).
+- **WDFS legs only inside their bin on the site** (9b8f8c1): Right now and the
+  plan window used the 1.6 site limit for legs too, so both WDFS0238-36 legs
+  showed P0 at 04:42 (airmass 1.26, in neither bin). A leg's window is now its
+  START times (mid-visit in the bin, the planner's test; `_leg_window`). The
+  site's 10-min grid can differ from the run sheet's latest start by a few min.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -163,3 +163,32 @@ def test_replan_counts_a_taken_leg_toward_the_ladder(client):
     names = [e["target"] for e in re_["timeline"]]
     assert "WDFS0238-36@am1.5-1.74" in names
     assert not any("WDFS0238-36" in w for w in re_["warnings"]), re_["warnings"]
+
+
+def test_run_sheet_shorten_column_only_on_bright_targets():
+    """Running late, the driver cuts bright targets back toward the S/N
+    calculator's time (twice it, at least 3 min, three frames kept); faint
+    targets show 'no', standards '--', and the header gives the reserve."""
+    from scripts.run_sheet import (shortest_exposure, build_rows, _header,
+                                   RULES)
+    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("3 x 60 s", 7.0)
+    assert shortest_exposure("science", 22.6, 3, 250) == ("no", 0.0)
+    # a cut that saves under 2 min is not offered
+    assert shortest_exposure("science", 21.4, 3, 200)[0] == "no"
+    assert shortest_exposure("wdfs", 18.0, 3, 200) == ("--", 0.0)
+    assert shortest_exposure("science", None, 3, 200) == ("no", 0.0)
+
+    plan = {"tz_offset": "UTC-3", "twilight_start": "01:12",
+            "twilight_end": "08:03", "n_scheduled": 2,
+            "timeline": [
+                {"utc": "01:12-01:31", "target": "SN 2026ajya", "tier": "P0",
+                 "mag": 17.6, "n_exp": 3, "exp_sec": 200},
+                {"utc": "01:31-01:52", "target": "AT 2026akwc", "tier": "P1",
+                 "mag": 22.6, "n_exp": 3, "exp_sec": 250}],
+            "standards": [{"name": "LTT1020", "role": "mid", "utc": "04:42",
+                           "vmag": 11.52}]}
+    visits, _ = build_rows(plan)
+    assert [v["shorten"] for v in visits] == ["3 x 60 s", "no", "--"]
+    head = " ".join(_header(plan, "2026-12-15", visits))
+    assert "Reserve if running late: about 7 min" in head
+    assert "Do not shorten" not in " ".join(RULES)

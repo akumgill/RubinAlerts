@@ -61,11 +61,44 @@ RULES = [
     "before the visit can finish. For a WDFS leg the latest start is only the "
     "edge of its airmass bin: a few minutes late moves the airmass by about "
     "0.02, so take it anyway.",
-    "Running more than about 10 min late, or a target lost: re-plan (command "
-    "at the bottom). Do not shorten exposures to catch up.",
+    "Running late: first shorten the bright targets still ahead to their "
+    "'Shorten to' exposure (the header gives the reserve); never shorten one "
+    "marked 'no' or a WDFS leg. Still more than about 10 min late after that, "
+    "or a target lost: re-plan (command at the bottom).",
     "Never take science with the TCS light not green. CCD light red: stop "
     "and call support.",
 ]
+
+
+# The 10-min exposure floor is padding on a bright target: the S/N calculator
+# asks for far less. Running late, the driver may cut a bright target back to
+# twice the calculator's time (S/N ~14 per binned element in dark time, ~12
+# under the grey moon), never below 3 min, keeping the three frames. A cut that
+# saves under 2 min is not worth making and shows as "no".
+SHORTEN_ETC_FACTOR = 2.0
+SHORTEN_MIN_MINUTES = 3.0
+SHORTEN_MIN_SAVING = 2.0
+
+
+def shortest_exposure(kind: str, mag, n_exp, exp_sec) -> tuple:
+    """("3 x 60 s", minutes saved) for a bright warm-up or science visit, or
+    ("no", 0.0) when it cannot safely be shortened, ("--", 0.0) for standards."""
+    import math
+    if kind not in ("warm-up", "science"):
+        return "--", 0.0
+    if not (isinstance(mag, (int, float)) and math.isfinite(mag)
+            and n_exp and exp_sec):
+        return "no", 0.0
+    from core.snr_etc import snr_exposure_minutes
+    etc, _ = snr_exposure_minutes(float(mag))
+    if not math.isfinite(etc):
+        return "no", 0.0
+    total = max(SHORTEN_MIN_MINUTES, SHORTEN_ETC_FACTOR * etc)
+    per = int(math.ceil(total * 60.0 / int(n_exp) / 10.0)) * 10
+    saved = (int(n_exp) * int(exp_sec) - int(n_exp) * per) / 60.0
+    if saved < SHORTEN_MIN_SAVING:
+        return "no", 0.0
+    return f"{int(n_exp)} x {per} s", round(saved, 1)
 
 
 # --- plan access ------------------------------------------------------------
@@ -229,6 +262,8 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             "mag": ("--" if mag is None else
                     f"{'G' if kind == 'wdfs' else 'r'} {mag:g}"),
             "observe": f"{int(n_exp)} x {int(exp_sec)} s",
+            "shorten": shortest_exposure(kind, mag, n_exp, exp_sec)[0],
+            "_saved": shortest_exposure(kind, mag, n_exp, exp_sec)[1],
             "acq": acquisition_note(kind, mag),
             "note": notes.get(name, ""),
             "_key": _ut_minutes(start),
@@ -251,7 +286,7 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             "what": {"start": "bright std, pointing check",
                      "mid": "bright std", "end": "bright std"}[role],
             "mag": "--" if s.get("vmag") is None else f"V {s['vmag']:g}",
-            "observe": "1 x 60 s",
+            "observe": "1 x 60 s", "shorten": "--", "_saved": 0.0,
             "acq": acquisition_note("bright", None)
                    + ("; centre once here" if role == "start" else ""),
             "note": "", "_key": key,
@@ -275,7 +310,7 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
     return visits, backups
 
 
-def _header(plan: dict, date: str) -> list:
+def _header(plan: dict, date: str, visits: list = ()) -> list:
     tz = plan.get("tz_offset") or "UTC-3"
     lines = []
     if plan.get("replanned_from"):
@@ -289,6 +324,11 @@ def _header(plan: dict, date: str) -> list:
         f"{plan.get('twilight_end_local')} Chile, {tz}; Eastern = Chile - 2 h). "
         f"{plan.get('n_scheduled', 0)} visits, "
         f"{plan.get('scheduled_science_hours', 0)} h.")
+    reserve = sum(r.get("_saved", 0.0) for r in visits)
+    if reserve >= 1:
+        lines.append(
+            f"Reserve if running late: about {reserve:.0f} min, by cutting the "
+            f"bright targets to their 'Shorten to' exposure (rule 4).")
     for w in plan.get("warnings") or []:
         lines.append(f"WARNING: {w}")
     for u in plan.get("done_unmatched") or []:
@@ -303,19 +343,19 @@ def replan_command(api: str, date: str) -> str:
 
 def render_markdown(plan, visits, backups, date, api, extra_notes) -> str:
     L = [f"# Run sheet, {date}", ""]
-    L += [f"{x}  " for x in _header(plan, date)] + [""]
+    L += [f"{x}  " for x in _header(plan, date, visits)] + [""]
     for n in extra_notes:
         L.append(f"- {n}")
     if extra_notes:
         L.append("")
     L += ["| # | UT | Chile | Latest start | GUI name | What | Mag | Observe "
-          "(Single, SLOW) | Acquisition | Note |",
-          "|---|---|---|---|---|---|---|---|---|---|"]
+          "(Single, SLOW) | Shorten to | Acquisition | Note |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
     for i, r in enumerate(visits, 1):
         ut = r["start"] + (f"-{r['end']}" if r["end"] else "")
         L.append(f"| {i} | {ut} | {r['chile']} | {r['latest']} | "
                  f"**{r['gui']}** | {r['what']} | {r['mag']} | {r['observe']} "
-                 f"| {r['acq']} | {r['note']} |")
+                 f"| {r['shorten']} | {r['acq']} | {r['note']} |")
     if backups:
         L += ["", "**Backups** (in the planner's order; take one only if it is "
               "inside its window with time to finish):", "",
@@ -339,18 +379,19 @@ def render_tex(plan, visits, backups, date, api, extra_notes) -> str:
          r"\renewcommand{\arraystretch}{1.25}",
          r"\begin{document}\footnotesize",
          r"{\large\bfseries Run sheet, " + esc(date) + r"}\\[2pt]"]
-    for x in _header(plan, date):
+    for x in _header(plan, date, visits):
         L.append(esc(x).replace("WARNING:", r"\textbf{WARNING:}") + r"\\")
     for n in extra_notes:
         L.append(r"-- " + esc(n) + r"\\")
-    L += [r"\begin{longtable}{r l l l >{\bfseries}l p{3.7cm} l l p{4.4cm} p{4.2cm}}",
+    L += [r"\begin{longtable}{r l l l >{\bfseries}l >{\raggedright\arraybackslash}p{3.3cm} l l l >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{3.6cm}}",
           r"\# & UT & Chile & Latest & GUI name & What & Mag & Observe & "
-          r"Acquisition & Note\\\hline\endhead"]
+          r"Shorten to & Acquisition & Note\\\hline\endhead"]
     for i, r in enumerate(visits, 1):
         ut = r["start"] + (f"--{r['end']}" if r["end"] else "")
         L.append(" & ".join([str(i), esc(ut), esc(r["chile"]), esc(r["latest"]),
                              esc(r["gui"]), esc(r["what"]), esc(r["mag"]),
-                             esc(r["observe"]), esc(r["acq"]), esc(r["note"])])
+                             esc(r["observe"]), esc(r["shorten"]),
+                             esc(r["acq"]), esc(r["note"])])
                  + r"\\")
     L.append(r"\end{longtable}")
     if backups:

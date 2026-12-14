@@ -108,8 +108,10 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
    the first frame's peak: saturation is 65k ADU.
 8. ObsLog tab: Load observation log (it does not refresh by itself), add a
    comment (<= 45 characters) and **Save to FITS**.
-9. If acquisition runs long, drop from the bottom of the plan or use the
-   backup list rather than shortening every exposure.
+9. If acquisition runs long, first cut the bright targets still ahead to their
+   "Shorten to" exposure on the run sheet (twice what the S/N calculator asks,
+   at least 3 min, three frames kept; about 50 min of reserve on Dec 15). Never
+   shorten a faint target (marked "no") or a WDFS leg.
 
 Standards: the WDFS legs are in the timeline at fixed airmass bins
 (1.0-1.2, 1.5-1.74). They are mandatory; take them even if a science target
@@ -140,8 +142,8 @@ python scripts/run_sheet.py --date 2026-12-15 \
     --notes nights/dec15_stage/notes.yaml --out-dir <package folder>
 ```
 
-More than ~10 min behind, or a target lost: re-plan the rest of the night
-rather than shortening exposures. Names as the GUI shows them are fine; a
+Still more than ~10 min behind after using that reserve, or a target lost:
+re-plan the rest of the night. Names as the GUI shows them are fine; a
 bare WDFS name means its earliest leg not yet done.
 
 ```bash

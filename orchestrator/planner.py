@@ -790,13 +790,28 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     # the greedy fill.
     mandatory_targets = [t for t in targets if _honored(t)]
     # Warm-up targets ('warmup' tag) go first and as early as they can: they
-    # check the setup before the science list. Others in transit order.
+    # check the setup before the science list. The rest are reserved LEAST
+    # SLACK first (window minutes minus the slot), transit time breaking ties:
+    # a standard's airmass leg may fit in one slot only, and reserving in
+    # transit order let a P0 science target take it (Dec 13: AT2026akwg took
+    # 07:44-08:03, WDFS0956-38's only airmass 1.0-1.2 time).
     def _is_warmup(t):
         return 'warmup' in (getattr(t, 'keywords', None) or [])
+
+    def _slack_min(t):
+        if t.window_start is None or t.window_end is None:
+            return float('inf')
+        exp = t.exposure_minutes
+        if not math.isfinite(exp):
+            exp = config.fallback_exposure_minutes
+        win = (t.window_end - t.window_start).to(u.minute).value
+        return win - (exp + config.visit_overhead_minutes)
+
     mandatory_targets.sort(
-        key=lambda t: (0, t.window_start.mjd if t.window_start else float('inf'))
+        key=lambda t: (0, t.window_start.mjd if t.window_start else float('inf'), 0.0)
         if _is_warmup(t) else
-        (1, t.transit_time.mjd if t.transit_time else float('inf')))
+        (1, _slack_min(t),
+         t.transit_time.mjd if t.transit_time else float('inf')))
     for t in mandatory_targets:
         # Physics gate: must have an observable window tonight.
         if t.window_start is None or t.window_end is None:

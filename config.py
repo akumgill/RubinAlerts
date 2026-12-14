@@ -110,8 +110,12 @@ class ScoreConfig:
     v_bin_width: float = 0.05       # Delta-z bin width over [0, v_z_max]
     v_z_max: float = 0.5
     # prior(bin) = v_prior_amp * exp(-z_mid / v_prior_scale): community low-z
-    # saturation (nearby Hubble-diagram bins are already full). Provisional.
-    v_prior_amp: float = 30.0
+    # saturation (nearby Hubble-diagram bins are already full). Provisional:
+    # not fitted to any catalogue's counts. 30 (Aug 18) valued z 0.075 at
+    # 1/12 of z 0.45; Akum lowered it to 5 on Dec 13 (z 0.075 -> 0.34,
+    # z 0.175 -> 0.65 of the best bin). Calibrate against real per-bin counts
+    # (Pantheon+, ZTF DR2) once the program's sample definition is settled.
+    v_prior_amp: float = 5.0
     v_prior_scale: float = 0.08
     v_floor: float = 0.05           # after max-bin normalization to 1.0
     v_unknown_default: float = 0.5  # unknown z when NO night candidate has one

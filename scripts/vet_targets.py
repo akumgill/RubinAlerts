@@ -80,6 +80,11 @@ def main(argv=None):
                     help='include ZTF targets, not only Rubin')
     ap.add_argument('--top', type=int, default=None,
                     help='rank-ordered top N of candidates.csv instead of the timeline')
+    ap.add_argument('--names', default=None,
+                    help='comma-separated target names in order (TNS name with '
+                         'or without the space, ZTF id or Rubin diaObjectId), '
+                         'e.g. the staged site plan; implies --all-surveys')
+    ap.add_argument('--out', default=None, help='PDF path (default in night dir)')
     args = ap.parse_args(argv)
 
     import matplotlib
@@ -91,7 +96,23 @@ def main(argv=None):
     cands = pd.read_csv(os.path.join(args.night_dir, 'candidates.csv'),
                         dtype={'diaObjectId': str, 'object_id': str})
     cands['object_id'] = cands['object_id'].astype(str).str.strip()
-    if args.top:
+    if args.names:
+        want = [n.strip() for n in args.names.split(',') if n.strip()]
+        key = lambda v: str(v).replace(' ', '').upper()
+        idx = {}
+        for i, r in cands.iterrows():
+            for col in ('tns_name', 'ztf_oid', 'diaObjectId', 'object_id'):
+                v = r.get(col)
+                if isinstance(v, str) and v.strip() and v.lower() != 'nan':
+                    idx.setdefault(key(v), i)
+        hit = [idx[key(n)] for n in want if key(n) in idx]
+        missing = [n for n in want if key(n) not in idx]
+        if missing:
+            print('not in candidates.csv:', ', '.join(missing))
+        rows = cands.loc[hit]
+        slots = {n: '' for n in rows['object_id']}
+        args.all_surveys = True
+    elif args.top:
         sort_col = 'score_rate' if 'score_rate' in cands else 'merit_rate'
         rows = cands.sort_values(sort_col, ascending=False).head(args.top)
         slots = {n: '' for n in rows['object_id']}
@@ -109,7 +130,7 @@ def main(argv=None):
 
     hosts = json.load(open(HOST_CACHE)) if os.path.exists(HOST_CACHE) else {}
     night = os.path.basename(os.path.normpath(args.night_dir))
-    out = os.path.join(args.night_dir, f'vet_{night}.pdf')
+    out = args.out or os.path.join(args.night_dir, f'vet_{night}.pdf')
 
     with plt.style.context(STYLE if os.path.exists(STYLE) else 'default'):
         if not _latex_ok():

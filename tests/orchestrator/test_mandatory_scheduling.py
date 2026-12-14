@@ -169,3 +169,27 @@ def test_warmup_is_reserved_first_at_the_window_start(monkeypatch):
     assert abs((w.start - evening).to(u.minute).value) < 1.0
     assert all(e.start >= w.start for e in plan.scheduled
                if e.target.name in ('MUST', 'RICH'))
+
+
+def test_least_slack_mandatory_is_reserved_first(monkeypatch):
+    """A standard's airmass leg that fits in ONE slot must get it even when a
+    flexible mandatory target transits there. (Dec 15 staging: AT2026akwg,
+    reserved in transit order, took WDFS0956-38's only airmass 1.0-1.2 slot.)"""
+    import orchestrator.planner as planner_mod
+    monkeypatch.setattr(planner_mod, '_get_airmass',
+                        lambda coord, time, location: 1.1)
+    evening, morning = calculate_twilight(DATE)
+    leg = _windowed_target('LEG', 24.0, -29.0, evening, morning,
+                           exp_min=10.0, mandatory=True)
+    leg.window_start = morning - 20 * u.minute     # room for one slot only
+    leg.window_end = morning
+    leg.window_hours = 20 / 60
+    leg.transit_time = morning - 10 * u.minute
+    flex = _windowed_target('FLEX', 20.0, -29.0, evening, morning,
+                            exp_min=10.0, mandatory=True)
+    flex.transit_time = morning - 10 * u.minute    # transits in that slot,
+    flex.window_end = morning                      # but could go anywhere
+    plan = create_schedule([flex, leg], evening, morning, moon_phase='dark')
+    assert plan.unschedulable_mandatory == []
+    names = {e.target.name for e in plan.scheduled}
+    assert {'LEG', 'FLEX'} <= names

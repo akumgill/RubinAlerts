@@ -81,11 +81,31 @@ def _is_warmup(row) -> bool:
     return "warmup" in str(row.get("keywords") or "").replace("-", "").lower()
 
 
-def pick_rows(df, top: int, min_ztf: int = 0):
+def usable_minutes(ra: float, dec: float, date: str, config) -> float:
+    """Minutes between twilights that the planner itself would accept for
+    this position: airmass <= config.max_airmass and clear of the moon. The
+    pipeline's own visibility cut is looser (airmass 2.0, 0.5 h), so a target
+    can reach candidates.csv and still be unusable by the planner."""
+    import numpy as np
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from orchestrator.planner import (calculate_twilight, _get_airmass_grid,
+                                      _moon_ok_grid)
+    evening, morning = calculate_twilight(date, config)
+    span = (morning - evening).to(u.minute).value
+    times = evening + np.linspace(0, span, 300) * u.minute
+    coord = SkyCoord(float(ra) * u.deg, float(dec) * u.deg)
+    ok = _get_airmass_grid(coord, times, config.location) <= config.max_airmass
+    ok &= _moon_ok_grid(coord, times, config.location, config)
+    return float(ok.sum()) * span / (len(times) - 1)
+
+
+def pick_rows(df, top: int, min_ztf: int = 0, usable=None):
     """The science rows to stage, in ranking order: the top ``top`` by
     score_rate, plus the best ``min_ztf`` ZTF-only objects by the same score
-    (returned as the second value, to be staged P1), which replace the
-    lowest-ranked Rubin rows. Warm-ups are excluded here; they are staged
+    (returned as the second value, to be staged P0, i.e. reserved), which replace the
+    lowest-ranked Rubin rows. ``usable(row)`` filters those ZTF picks to
+    objects the planner can actually place tonight. Warm-ups are excluded here; they are staged
     separately as P0.
 
     The ZTF floor is a hedge, not a value judgement: until the Rubin P(SN)
@@ -99,7 +119,10 @@ def pick_rows(df, top: int, min_ztf: int = 0):
         return picked, set()
     # The best min_ztf ZTF-only objects are staged P1 whether or not they made
     # the top on their own; those that did not replace the lowest Rubin rows.
-    best_ztf = df[~df.apply(_is_rubin, axis=1)].head(min_ztf)
+    ztf = df[~df.apply(_is_rubin, axis=1)]
+    if usable is not None:          # only ZTF objects the planner can place
+        ztf = ztf[ztf.apply(usable, axis=1)]
+    best_ztf = ztf.head(min_ztf)
     extra = best_ztf.drop(picked.index, errors="ignore")
     rubin_tail = list(picked[picked.apply(_is_rubin, axis=1)].index[::-1])
     picked = pd.concat([picked.drop(rubin_tail[:len(extra)]), extra])
@@ -116,7 +139,13 @@ def build_items(night_dir: str, target_date: str, top: int, config,
     logger.info("fading %+d day(s) from the %s run to %s", shift,
                 run_d.isoformat(), target_date)
 
-    picked, hedged = pick_rows(df, top, min_ztf)
+    # a ZTF floor pick must give the planner at least one slot (10-min
+    # floor + setup) with 10 min of slack
+    need = 10.0 + config.visit_overhead_minutes + 10.0
+    picked, hedged = pick_rows(
+        df, top, min_ztf,
+        usable=lambda r: usable_minutes(r["ra"], r["dec"], target_date,
+                                        config) >= need)
     rows = [(r, "science", i) for i, (_, r) in enumerate(picked.iterrows())]
     if warmups:
         wu = df[df.apply(_is_warmup, axis=1)]
@@ -152,7 +181,10 @@ def build_items(night_dir: str, target_date: str, top: int, config,
             # start of its window).
             priority, note = "P0", "warm-up (bright TNS SN Ia); " + note
         elif r.name in hedged:
-            priority, note = "P1", "ZTF slot (hedge); " + note
+            # P0 = reserved. At P1 the greedy pass let 3 of 4 floor picks
+            # fall below the line (Dec 13): their late-RA windows were
+            # already held by standards and P1 Rubin targets.
+            priority, note = "P0", "ZTF slot (hedge); " + note
         else:
             priority = "P1" if i < 6 else "P2"
         items.append({
@@ -188,7 +220,7 @@ def main(argv=None) -> int:
     ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
     ap.add_argument("--min-ztf", type=int, default=0,
-                    help="stage at least this many ZTF-only objects (hedge)")
+                    help="reserve (P0) this many ZTF-only objects (a hedge)")
     ap.add_argument("--no-warmups", action="store_true",
                     help="leave out the warm-up rows of candidates.csv")
     args = ap.parse_args(argv)

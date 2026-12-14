@@ -56,8 +56,8 @@ def queue_rows(night_dir, date, top, standards, bins, opt, config):
     es = _load("enqueue_standards")
     items = tt.build_items(night_dir, date, top, config, min_ztf=opt.min_ztf,
                            warmups=opt.warmups > 0)
-    wu = [i for i in items if i["priority"] == "P0"][:opt.warmups]
-    items = wu + [i for i in items if i["priority"] != "P0"]
+    wu = [i for i in items if i["notes"].startswith("warm-up")][:opt.warmups]
+    items = wu + [i for i in items if not i["notes"].startswith("warm-up")]
     if standards:
         stds = es.select_names(es.load_standards(os.path.join(
             _REPO, "ref", "boyd2025_wdfs_standards.csv")), standards)
@@ -137,19 +137,17 @@ def _survey_map(night_dir):
 
 
 DEFAULT_OPTIONS = [
-    Option("Plan as staged: 3x200 s fast readout (no readout cost)",
+    Option("As planned before: 3x200 s, fast readout (no readout cost)",
            readout_seconds=0.0),
-    Option("3x200 s slow (cookbook science mode)"),
+    Option("3x200 s, slow readout (cookbook science mode)"),
     Option("2x300 s slow", sub_exposures=2),
     Option("1x600 s slow", sub_exposures=1),
-    Option("3x200 s slow, WDFS 5 min", std_minutes=5.0),
+    Option("3x200 s slow, WDFS visits 5 min", std_minutes=5.0),
     Option("3x200 s slow, no mid-night LTT1020", mid_standard=False),
     Option("3x200 s slow, 2 warm-ups", warmups=2),
-    Option("3x200 s slow, 0 warm-ups", warmups=0),
-    Option("3x200 s slow, 4 ZTF slots", min_ztf=4),
-    Option("2x300 s slow, WDFS 5 min, no LTT1020, 2 warm-ups, 4 ZTF slots",
-           sub_exposures=2, std_minutes=5.0, mid_standard=False, warmups=2,
-           min_ztf=4),
+    Option("3x200 s slow, no warm-ups", warmups=0),
+    Option("2x300 s slow, WDFS 5 min, no LTT1020, 2 warm-ups",
+           sub_exposures=2, std_minutes=5.0, mid_standard=False, warmups=2),
 ]
 
 

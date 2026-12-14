@@ -211,3 +211,68 @@ def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():
     old = dict(base, timeline=[dict(row, target="SN 2026ajdq", tier="P0")])
     visits, _ = build_rows(old, {})
     assert visits[0]["what"] == "warm-up (SN Ia)"
+
+
+def test_a_persons_target_keeps_its_frames_and_is_never_shortened(client):
+    """A target someone asked for (here from the group sheet) keeps the frame
+    count they gave: the planner's 900 s cap turned 3 x 1200 s into
+    4 x 900 s. The run sheet names who asked, quotes their note without the
+    importer's mark, shows their band, and never offers to shorten it. Our
+    own ranking's targets are unchanged."""
+    from scripts.run_sheet import build_rows
+    rows = [
+        {"name": "2026amin", "ra": 66.018133, "dec": -54.687046, "mag": 21.5,
+         "priority": "P1", "instrument": "LLAMAS", "n_exposures": 3,
+         "exposure_seconds": 1200, "requested_by": "Conor",
+         "notes": "group sheet: rising shadow transient"},
+        {"name": "2025amlc", "ra": 58.766029, "dec": -49.211928, "mag": 23.0,
+         "band": "i", "priority": "P5", "instrument": "LLAMAS",
+         "n_exposures": 3, "exposure_seconds": 1200, "requested_by": "Wenkai",
+         "notes": "group sheet: blue TDE candidate"},
+        {"name": "AT 2026akzd", "ra": 54.0, "dec": -28.0, "mag": 18.9,
+         "priority": "P2", "instrument": "LLAMAS", "exposure_minutes": 10,
+         "requested_by": "tabletop_night", "notes": "rank 19"}]
+    assert all(r["status"] == "ok" for r in
+               client.post("/v1/targets", headers=STUBBS, json=rows).json())
+    plan = client.get(f"/v1/plan/preview?date={DATE}&instrument=LLAMAS",
+                      headers=STUBBS).json()
+    by = {e["target"]: e for e in plan["timeline"]}
+    by.update({o["target"]: o for o in plan["overflow"]})
+
+    amin = by["2026amin"]
+    assert amin["n_exp"] == 3 and amin["exp_sec"] >= 1200
+    assert amin["requested_by"] == "Conor"
+    assert amin["request_note"] == "rising shadow transient"
+    assert amin.get("shorten_to") in (None, "no")
+    ours = by["AT 2026akzd"]
+    assert "requested_by" not in ours and "request_note" not in ours
+
+    visits, backups = build_rows(plan)
+    row = {v["name"]: v for v in visits}["2026amin"]
+    assert row["what"] == "science P1, for Conor"
+    assert row["observe"].startswith("3 x ") and row["shorten"] == "no"
+    assert row["note"] == "rising shadow transient"
+    # scheduled or a backup, depending on room: either way it is theirs
+    amlc = {r["name"]: r for r in visits + backups}["2025amlc"]
+    assert "for Wenkai" in amlc.get("what", amlc.get("tier", ""))
+    assert amlc["mag"] == "i 23" and amlc["observe"].startswith("3 x ")
+
+
+def test_submitted_split_keeps_the_frame_count():
+    from api.scheduler_bridge import submitted_split, request_fields
+
+    class Q:
+        n_exposures, exposure_seconds = 3, 1200.0
+        requested_by, notes, band = "Conor", "group sheet: x", "r"
+
+    assert submitted_split(Q, 4, 900) == (3, 1200)
+    # the planner stretched the visit to fill a gap: same frames, longer each
+    assert submitted_split(Q, 4, 970) == (3, 1290)
+
+    class Ours:
+        n_exposures, exposure_seconds = None, float("nan")
+        requested_by, notes, band = "tabletop_night", "rank 3", "r"
+
+    assert submitted_split(Ours, 3, 200) == (3, 200)
+    assert request_fields(Ours) == {} and request_fields(None) == {}
+    assert request_fields(Q)["request_note"] == "x"

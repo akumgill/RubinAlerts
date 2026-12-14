@@ -28,6 +28,48 @@ _ALLOC_FILES = {
     "LDSS3": os.path.join(_REF_DIR, "allocations_LDSS3_2026B.yaml"),
 }
 
+# requested_by on targets our own SN Ia ranking staged (scripts/tabletop_night.py
+# STAGED_BY). Anything else in the queue was asked for by a person: the plan
+# keeps their frame split and never offers to shorten it.
+OUR_RANKING = "tabletop_night"
+# The importer's mark on targets from the collaboration sheet
+# (scripts/import_sheet.py TAG); the run sheet shows the rest of the note.
+SHEET_TAG = "group sheet:"
+
+
+def submitted_split(qt, n_exp, exp_sec):
+    """The planner's shutter time in the submitter's number of frames.
+
+    The planner splits at most 900 s a frame, which turned a requested
+    3 x 1200 s into 4 x 900 s. When the queue target states a frame count,
+    keep it: the planned total over that many frames, rounded to 10 s. That is
+    the requested split itself unless the planner stretched the visit to fill
+    a gap, as it does for every target. No stated split: the planner's."""
+    n = getattr(qt, "n_exposures", None)
+    if not (n and n_exp and exp_sec):
+        return n_exp, exp_sec
+    per = int(round(n_exp * exp_sec / int(n) / 10.0)) * 10
+    return int(n), max(per, 10)
+
+
+def request_fields(qt) -> dict:
+    """Who asked for a target and what they said, for a target that names a
+    requester other than our ranking or came from the group sheet. Empty
+    otherwise (our ranking's targets, and older submissions that name nobody),
+    so those rows are unchanged."""
+    if qt is None:
+        return {}
+    who = (getattr(qt, "requested_by", "") or "").strip()
+    note = str(getattr(qt, "notes", "") or "")
+    from_sheet = note.startswith(SHEET_TAG)
+    if not from_sheet and who in ("", OUR_RANKING):
+        return {}
+    if from_sheet:
+        note = note[len(SHEET_TAG):].strip()
+    return {"requested_by": getattr(qt, "requested_by", "") or "",
+            "request_note": note,
+            "band": getattr(qt, "band", None) or "r"}
+
 
 def load_allocations_overview() -> dict:
     """Season time allocations per program per instrument: initial / used /
@@ -315,9 +357,19 @@ def preview_plan(service, date: str, moon: str = None,
 
     # name/program -> tier, to tag timeline entries with the submitted tier
     id_to_tier = {}
+    queued = {}
     for t in active:
         key_name = t.name or f"{t.program}-{t.id}"
         id_to_tier[(t.program, key_name)] = t.priority
+        queued[(t.program, key_name)] = t
+
+    def _asked(tgt):
+        """The queue entry behind a planner target, when a person asked for
+        it (None for our ranking's targets and for standards)."""
+        if "@am" in (tgt.name or ""):
+            return None
+        qt = queued.get((tgt.program, tgt.name))
+        return qt if request_fields(qt) else None
 
     start_after = night_time(date, from_ut) if from_ut else None
     universe = [t.name for t in active if t.name]
@@ -366,6 +418,9 @@ def preview_plan(service, date: str, moon: str = None,
         never shortened) or None (a standard, or another instrument)."""
         if instrument != "LLAMAS" or "@am" in (tgt.name or ""):
             return None
+        if _asked(tgt) is not None:
+            # someone else's exposure is theirs to change, not ours
+            return "no"
         try:
             from core.snr_etc import shorten_exposure
             kind = ("warm-up"
@@ -381,6 +436,9 @@ def preview_plan(service, date: str, moon: str = None,
     timeline = []
     for e in plan.scheduled:
         tgt = e.target
+        asked = _asked(tgt)
+        n_exp, exp_sec = ((e.n_exp, e.exp_sec) if asked is None
+                          else submitted_split(asked, e.n_exp, e.exp_sec))
         timeline.append({
             "utc": f"{_hhmm(e.start)}-{_hhmm(e.end)}",
             "target": tgt.name,
@@ -396,15 +454,16 @@ def preview_plan(service, date: str, moon: str = None,
             # request package) splits this into sub-exposures, so it must not
             # include the setup overhead: the charged figure did, and turned
             # a 10-min LLAMAS exposure into 3x340 s on the Dec 15 sheet.
-            "exp_min": (round(e.n_exp * e.exp_sec / 60.0, 1)
-                        if e.exp_sec else None),
+            "exp_min": (round(n_exp * exp_sec / 60.0, 1)
+                        if exp_sec else None),
             # Wall-clock the slot holds (exposure + setup + any gap-fill).
             "slot_min": None if (e.start is None or e.end is None)
                         else round((e.end - e.start).to_value("min"), 1),
             "airmass": None if not math.isfinite(e.airmass) else round(e.airmass, 2),
-            "n_exp": e.n_exp, "exp_sec": e.exp_sec,
+            "n_exp": n_exp, "exp_sec": exp_sec,
             "shorten_to": _shorten_to(tgt, e),
             **_window(tgt, e.charged_minutes),
+            **request_fields(asked),
         })
 
     overflow = []
@@ -416,12 +475,16 @@ def preview_plan(service, date: str, moon: str = None,
             "ra": round(tgt.ra_deg, 4), "dec": round(tgt.dec_deg, 4),
             "mag": None if not math.isfinite(tgt.mag) else round(tgt.mag, 1),
         }
+        asked = _asked(tgt)
         if math.isfinite(tgt.exposure_minutes):
             n_exp, exp_sec = cfg.split_visit(int(round(tgt.exposure_minutes * 60)))
+            if asked is not None:
+                n_exp, exp_sec = submitted_split(asked, n_exp, exp_sec)
             row.update({"exp_min": round(tgt.exposure_minutes, 1),
                         "n_exp": n_exp, "exp_sec": exp_sec})
             row.update(_window(tgt, tgt.exposure_minutes
                                + cfg.visit_overhead_minutes))
+        row.update(request_fields(asked))
         overflow.append(row)
     for tgt in getattr(plan, "unschedulable_mandatory", []):
         overflow.append({

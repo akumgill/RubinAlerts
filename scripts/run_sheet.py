@@ -230,20 +230,27 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             from orchestrator.obsfiles import split_subexposures
             n_exp, exp_sec = split_subexposures(e.get("exp_min"))
         mag = e.get("mag")
+        # a target a person asked for (the plan names who): their exposure is
+        # never shortened, and the row says whose it is
+        asked = "requested_by" in e
         what = {"wdfs": f"WDFS leg, airmass {_bin_text(name)}" if b else "",
                 "warm-up": "warm-up (SN Ia)",
                 "science": f"science {e.get('tier') or ''}".strip()}[kind]
+        if asked and kind == "science":
+            what += f", for {e['requested_by'] or 'a submitter'}"
+        band = e.get("band") or ("G" if kind == "wdfs" else "r")
+        short = (("no", 0.0) if asked
+                 else shortest_exposure(kind, mag, n_exp, exp_sec))
         visits.append({
             "start": start, "end": end, "chile": _shift(start, tz),
             "latest": e.get("latest_start") or "--",
             "gui": catalog_name(name), "name": name, "what": what,
-            "mag": ("--" if mag is None else
-                    f"{'G' if kind == 'wdfs' else 'r'} {mag:g}"),
+            "mag": "--" if mag is None else f"{band} {mag:g}",
             "observe": f"{int(n_exp)} x {int(exp_sec)} s",
-            "shorten": shortest_exposure(kind, mag, n_exp, exp_sec)[0],
-            "_saved": shortest_exposure(kind, mag, n_exp, exp_sec)[1],
+            "shorten": short[0],
+            "_saved": short[1],
             "acq": acquisition_note(kind, mag),
-            "note": notes.get(name, ""),
+            "note": notes.get(name) or e.get("request_note", ""),
             "_key": _ut_minutes(start),
         })
     for s in plan.get("standards") or []:
@@ -275,15 +282,19 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
         reason = str(o.get("reason", "")).lower()
         if "airmass" in reason or "not observable" in reason or _bin(o["target"]):
             continue
+        tier = o.get("tier") or ""
+        if "requested_by" in o:
+            tier = f"{tier}, for {o['requested_by'] or 'a submitter'}"
         backups.append({
             "gui": catalog_name(o["target"]), "name": o["target"],
-            "tier": o.get("tier") or "",
-            "mag": "--" if o.get("mag") is None else f"r {o['mag']:g}",
+            "tier": tier,
+            "mag": ("--" if o.get("mag") is None
+                    else f"{o.get('band') or 'r'} {o['mag']:g}"),
             "observe": (f"{o['n_exp']} x {o['exp_sec']} s"
                         if o.get("n_exp") else "--"),
             "window": o.get("window") or "--",
             "latest": o.get("latest_start") or "--",
-            "note": notes.get(o["target"], ""),
+            "note": notes.get(o["target"]) or o.get("request_note", ""),
         })
     return visits, backups
 

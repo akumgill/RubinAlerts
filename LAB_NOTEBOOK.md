@@ -625,6 +625,58 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   LDSS3 seed. Follow-up: render.yaml and the Dockerfile describe a Docker
   service that prod is not (native Python 3; build/start commands live in
   the dashboard); worth correcting so nobody trusts them.
+- **Selection rerun + compare (Dec 14): scripts/rerun_compare.py.**
+  `rerun_compare.py nights/dec15_cuts_stage --run` reruns the wide selection
+  for the staged night (fit cap 2000, no orchestrate, no funnel history) and
+  writes compare.md: the plan's targets then vs now (rank, predicted r,
+  phase, TNS type), why a dropped one fell out, newcomers to the top 25, and
+  a verdict (CHANGE / look / keep). It writes a stage folder for the rerun
+  and prints the restage and package commands. Test run 16:39-17:34 UT
+  (55 min): 993 Rubin objects reached the fits, so the default cap of 300
+  WOULD bind tomorrow (it dropped ~690); the rerun's 2000 covers it.
+  Verdict "no clear reason to change": 171303963715960857 (scheduled P1) now
+  cut before its light curve is fetched, AMNP 0.7 mag fainter, AKZD rank 34;
+  newcomers AMDX #6, ALQZ #10, AMDO #12 (Ibc template), 171303970888745122
+  #24. make_request_package.py --key now defaults to $MAGNETS_API_KEY.
+- **Group sheet -> queue (Dec 14): scripts/import_sheet.py reworked.** The
+  collaboration's "MAGNETS Targets" workbook gets a tab per night (" LLAMAS
+  15th Dec - full night", leading space); the group adds suggestions there.
+  The importer reads the tab straight from the sheet's link (shared by
+  link, xlsx export, no download), finds the tab by a unique part of its
+  name, and reads the real rows: "3×1200 s (4×1200 s preferred)",
+  "~21.5 mag/as^2" (surface brightness), blank degree columns (falls back
+  to sexagesimal), Additional Note/Order, Best Observed and Phot? into the
+  notes. Notes start "group sheet:"; --replace withdraws earlier imports no
+  longer on the sheet. A row at the position of one of our queued targets is
+  skipped (the queue merges same-position targets in a program, so it would
+  overwrite and demote ours).
+  - Policy (Akum): our targets take priority; fit the group's in depending
+    on how many come. So rows go in under the CfA-Stubbs key with
+    --tiers backup (default): sheet 1-3 -> P4, 4-5 -> P5; --promote NAME
+    restores a row's sheet priority. Not P3: the planner doubles a setting
+    target's value, which lifts a P3 level with a P1 (a setting P3 took the
+    last hour from four of our P1s in the test).
+  - Local test (magnets-sheettest, port 8903, scratch DB, demo keys), Dec 8
+    rows as stand-ins (the Dec 15 tab was empty at 17:35 UT): no rows ->
+    run sheet identical to prod; 8 rows as backups -> our 22 visits
+    identical, theirs listed under Backups; 2026amin promoted (3x1200 s,
+    ~70 min) -> in at 02:14, costs 171264332324667429, AMAS, AMEH,
+    171303963715960857. Restaging on top leaves sheet rows alone.
+  - FOUND: under another program's key the planner's night balance shares
+    our night by season allocation (CfA-Villar 25 dark h vs our 10), so
+    another group's LLAMAS targets get in whatever their tier (8 Dec 8 rows
+    as CfA-Villar cost 6 of our 14 science targets). The planner never asks
+    whose night it is. Not changed the day before the night; file sheet rows
+    under our key. Needs an owner's-night rule before shared nights matter.
+  - Plan fixes (api/scheduler_bridge.py, run_sheet.py,
+    make_request_package.py): a target that names a requester other than
+    our ranking (or carries the sheet mark) keeps its frame count (the 900 s
+    cap had turned 3 x 1200 s into 4 x 900 s; a gap-filled visit keeps the
+    count with longer frames), never gets "Shorten to", and the run sheet
+    says "science P4, for Conor", its band, and its note.
+  - Morning order: rerun_compare --run (~08:30 Boston) -> restage if told
+    -> sheet cutoff -> import --dry-run with the key (checks positions) ->
+    import --replace [--promote ...] -> run_sheet + make_request_package.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

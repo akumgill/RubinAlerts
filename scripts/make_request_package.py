@@ -81,6 +81,10 @@ def plan_to_night(plan: dict, queue: dict = None) -> dict:
     targets = []
     for e in plan.get("timeline", []):
         n_exp, exp_sec = split_subexposures(e.get("exp_min"))
+        if "requested_by" in e and e.get("n_exp") and e.get("exp_sec"):
+            # a person's target: the plan carries the split they asked for
+            # (3 x 1200 s), which the 900 s re-split would lose
+            n_exp, exp_sec = int(e["n_exp"]), float(e["exp_sec"])
         name = e.get("target", "")
         band = (queue.get(name) or {}).get("band")
         if band is None and "@am" in name:
@@ -274,7 +278,8 @@ def main(argv=None) -> int:
     ap.add_argument("--instrument", default="LLAMAS")
     ap.add_argument("--meta", default="ref/request_package_stubbs.yaml")
     ap.add_argument("--api")
-    ap.add_argument("--key")
+    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
+                    help="bearer key (default: $MAGNETS_API_KEY, which keeps it off the command line)")
     ap.add_argument("--plan-json", help="saved preview response (offline)")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-compile", action="store_true",

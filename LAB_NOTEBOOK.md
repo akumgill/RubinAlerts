@@ -721,6 +721,13 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     what in it is stale, CCD-yellow expectations, don't sort the catalogue,
     open every arc and flat, FAST test-exposure estimates (from the S/N
     curve, unverified), stale stage paths fixed.
+  - Akum's rebuild in a new tab (f8ce856 code): 28 GUI lines, 20 pointings
+    then 8 backups, 25 finders (the three bright standards get none by
+    design). It first failed with "give --plan-json, or --api and --key"
+    because $STUBBS_KEY was empty in that tab. make_request_package now
+    finds the key like restage_prod (`find_key`: $MAGNETS_API_KEY, else
+    $STUBBS_KEY, else the Stubbs entry in ~/.magnets_credentials) and logs
+    only where it came from. Two tests in test_restage_prod; 619 passed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

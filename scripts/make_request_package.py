@@ -19,12 +19,17 @@ fallback, LLAMAS 34.5" box drawn on). Any target without one is listed in
 Finders/README.txt so the gap is visible rather than silently missing.
 
 Sources for the plan, in order of preference:
-  --api/--key     live queue (GET /v1/plan/preview, or /v1/plan/block)
+  --api           live queue (GET /v1/plan/preview, or /v1/plan/block)
   --plan-json     a saved preview response, for working offline
+
+THE KEY for --api, if --key is not given: $MAGNETS_API_KEY, else $STUBBS_KEY,
+else the Stubbs entry in ~/.magnets_credentials ($MAGNETS_CREDENTIALS names
+another file), found the way scripts/restage_prod.py finds it. The log names
+where it came from, never the key.
 
 Usage:
   python scripts/make_request_package.py --date 2026-11-02 \
-      --api https://magnets-collab.onrender.com --key $KEY \
+      --api https://magnets-collab.onrender.com \
       --meta ref/request_package_stubbs.yaml --out-dir ~/Desktop
   # render only, skip pdflatex:
   ... --no-compile
@@ -45,6 +50,21 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 
 logger = logging.getLogger(__name__)
+
+
+def find_key() -> tuple[str, str]:
+    """(key, where it came from), as scripts/restage_prod.py finds it: the
+    environment, then the credentials file. Raises its KeyNotFound, whose
+    message names files and programs, never keys."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "restage_prod", os.path.join(_REPO, "scripts", "restage_prod.py"))
+    rp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rp)
+    try:
+        return rp.find_key()
+    except rp.KeyNotFound as e:
+        raise KeyError(str(e)) from None
 
 
 def fetch_plan(api: str, key: str, date: str, instrument: str) -> dict:
@@ -279,8 +299,9 @@ def main(argv=None) -> int:
     ap.add_argument("--instrument", default="LLAMAS")
     ap.add_argument("--meta", default="ref/request_package_stubbs.yaml")
     ap.add_argument("--api")
-    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
-                    help="bearer key (default: $MAGNETS_API_KEY, which keeps it off the command line)")
+    ap.add_argument("--key", help="bearer key. Leave it out: the default is "
+                    "$MAGNETS_API_KEY, else $STUBBS_KEY, else the Stubbs entry "
+                    "in ~/.magnets_credentials, which keeps it off the command line")
     ap.add_argument("--plan-json", help="saved preview response (offline)")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-compile", action="store_true",
@@ -297,6 +318,16 @@ def main(argv=None) -> int:
     meta = yaml.safe_load(open(args.meta))
     meta.setdefault("instrument", args.instrument)
 
+    if args.api and not args.key:
+        try:
+            args.key, where = find_key()
+            logger.info("API key from %s", where)
+        except KeyError as e:
+            if not args.plan_json:
+                logger.error("no API key for --api: %s", e.args[0])
+                return 2
+            logger.warning("no API key (%s); backups get no exposure times",
+                           e.args[0])
     if args.plan_json:
         plan = json.load(open(args.plan_json))
     elif args.api and args.key:

@@ -121,3 +121,49 @@ def test_check_after_catches_a_restart_and_an_empty_plan(capsys):
     assert "0 visits" in capsys.readouterr().err
     # a site that does not answer afterwards is not called a restart
     assert rp.check_after(ok, {"ok": False, "error": "timeout"}, sheet) == 0
+
+
+def _load_package_script():
+    spec = importlib.util.spec_from_file_location(
+        "make_request_package", os.path.join(_REPO, "scripts", "make_request_package.py"))
+    mrp = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mrp
+    spec.loader.exec_module(mrp)
+    return mrp
+
+
+def test_request_package_finds_the_key_in_the_credentials_file(
+        monkeypatch, tmp_path, caplog):
+    """A fresh tab with nothing exported: the key comes from the file, and
+    the log says where it came from, never what it is."""
+    mrp = _load_package_script()
+
+    class Called(Exception):
+        pass
+
+    def fetch(api, key, *a, **k):
+        raise Called(key == SECRET)
+
+    monkeypatch.delenv("STUBBS_KEY", raising=False)
+    monkeypatch.setenv("MAGNETS_API_KEY", "")   # an empty export, as in a new tab
+    monkeypatch.setenv("MAGNETS_CREDENTIALS", write(tmp_path, json.dumps(GROUPS)))
+    monkeypatch.setattr(mrp, "fetch_plan", fetch)
+    caplog.set_level("INFO")
+    with pytest.raises(Called) as e:
+        mrp.main(["--date", "2026-12-15", "--api", "http://x",
+                  "--meta", os.path.join(_REPO, "ref", "request_package_stubbs.yaml"),
+                  "--out-dir", str(tmp_path), "--no-finders", "--no-compile"])
+    assert e.value.args == (True,)
+    assert "API key from" in caplog.text and SECRET not in caplog.text
+
+
+def test_request_package_without_any_key_stops_and_says_where_it_looked(
+        monkeypatch, tmp_path, caplog):
+    mrp = _load_package_script()
+    monkeypatch.delenv("STUBBS_KEY", raising=False)
+    monkeypatch.delenv("MAGNETS_API_KEY", raising=False)
+    monkeypatch.setenv("MAGNETS_CREDENTIALS", str(tmp_path / "missing"))
+    rc = mrp.main(["--date", "2026-12-15", "--api", "http://x",
+                   "--meta", os.path.join(_REPO, "ref", "request_package_stubbs.yaml"),
+                   "--out-dir", str(tmp_path), "--no-finders", "--no-compile"])
+    assert rc == 2 and "cannot read" in caplog.text

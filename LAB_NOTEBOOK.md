@@ -311,9 +311,9 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     tolerance; `test_mandatory_fits_exactly_at_its_window_end`.
   - Request package yaml: Single/SLOW/EQU, catalogue path, cal sequence
     15:00 to sunset-30, sky flats last 15 min before sunset with the ADC in,
-    data via /DATA_BAADE/LLAMAS/ + box.com. Still says "one arc and one flat
-    after each spectroscopic sequence": the manual does not ask for it and
-    the plan does not budget it. Akum to decide.
+    data via /DATA_BAADE/LLAMAS/ + box.com. Dropped "one arc and one flat
+    after each spectroscopic sequence" (Akum): the manual does not ask for
+    it and the plan did not budget it.
   - Restaged (scratch DB, --exclude the two AGN): 19 visits, 12 Rubin SNe,
     6.39 h science, 19.2-min slots, no warnings; standards CD-34d241,
     LTT1020 (04:42, airmass 1.51), HILT600. Package rebuilt in

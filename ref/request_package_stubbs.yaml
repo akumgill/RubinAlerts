@@ -82,7 +82,6 @@ calibrations_night:
   - >-
     A spectrum of a bright flux standard early in the night, used as the
     continuum reference for flux normalisation.
-  - One arc lamp and one flat-field exposure after each spectroscopic sequence
   - >-
     Spectrophotometric standard stars as listed in the timeline. Each star is
     observed TWICE, at deliberately different airmasses (the airmass range is

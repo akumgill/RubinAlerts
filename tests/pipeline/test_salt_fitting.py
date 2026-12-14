@@ -427,6 +427,20 @@ def _summary_candidates(z_source='tns_specz'):
     }])
 
 
+def test_selection_redshift_reaches_z_best():
+    # The score's V(z) reads z_best; a photo-z found in selection must land
+    # there, not only in `redshift` (every Rubin target scored as z-unknown
+    # until 2026-12-13).
+    redshifts = {'obj1': {'redshift': 0.17, 'distmod': 39.3,
+                          'ned_name': 'payload:legacy_photz',
+                          'separation_arcsec': np.nan}}
+    summary = rt.build_summary_table(
+        _summary_candidates(z_source='legacy_photz'),
+        {'obj1': _fit_entry()}, 61020.0, redshifts=redshifts)
+    assert summary.iloc[0]['z_best'] == pytest.approx(0.17)
+    assert summary.iloc[0]['redshift'] == pytest.approx(0.17)
+
+
 class TestSummaryTableSalt:
     def test_w_salt_bonus_for_good_chi2(self):
         summary = rt.build_summary_table(

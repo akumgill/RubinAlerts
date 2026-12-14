@@ -995,3 +995,21 @@ def test_milliquas_quasar_is_screened_but_xray_only_is_not():
                       ra=[150.0, 150.1, 150.2])
     out = select_wide_candidates(df, MJD_NOW)
     assert sorted(out['diaObjectId']) == ['obj1', 'obj2']
+
+
+def test_vague_photoz_counts_as_no_redshift():
+    """A photo-z with a 1-sigma error above WIDE_MAX_PHOTOZ_ERR is no
+    redshift: a faint object carrying one is dropped, a bright one is kept
+    as z-unknown."""
+    import run_tonight as rt
+    df = pd.DataFrame({
+        'diaObjectId': ['faint', 'bright', 'good'], 'broker': ['Fink'] * 3,
+        'ra': [150.0, 150.1, 150.2], 'dec': [2.0, 2.1, 2.2],
+        'last_mjd': [61388.0] * 3, 'brightest_mag': [22.4, 20.0, 22.0],
+        'sn_score': [0.9, 0.8, 0.7], 'z_tns': [np.nan] * 3,
+        'z_phot': [1.78, 1.78, 0.35], 'z_phot_err': [1.41, 1.41, 0.05],
+    })
+    out = rt.select_wide_candidates(df, 61389.0, days_back=30)
+    assert set(out['diaObjectId']) == {'bright', 'good'}
+    assert np.isnan(out.set_index('diaObjectId').loc['bright', 'z_best'])
+    assert out.set_index('diaObjectId').loc['good', 'z_best'] == 0.35

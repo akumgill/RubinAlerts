@@ -629,6 +629,11 @@ WIDE_DEC_LIMIT = 22.0        # deg; airmass 1.6 at transit from LCO (lat -29.01)
 WIDE_MAX_MAG = 22.5
 WIDE_MAX_Z = 0.4             # proposal: 0.1 < z < 0.4
 WIDE_HOSTLESS_MAX_MAG = 20.5 # keep no-redshift objects only if clearly bright
+# A photo-z whose 1-sigma error exceeds this says nothing about 0.1 < z < 0.4
+# and is treated as no redshift. DR8 gave hosts of r ~ 22.5 transients
+# 0.88 +- 0.62 and 1.78 +- 1.41; the 1-sigma tolerance passed them and V(z)
+# then scored them as z > 0.5 (2026-12-13).
+WIDE_MAX_PHOTOZ_ERR = 0.3
 WIDE_FIT_CAP = 150           # max objects sent to per-object photometry+fit
 WIDE_MIN_GAL_B = 10.0        # deg; |b| below this is nova/CV territory, not SNe
 
@@ -776,6 +781,13 @@ def select_wide_candidates(df, mjd_now, days_back=30,
                     n_found += 1
             df['z_phot'] = z_phot
             df['z_phot_err'] = z_phot_err
+    vague = z_phot.notna() & (z_phot_err > WIDE_MAX_PHOTOZ_ERR)
+    z_phot = z_phot.where(~vague)
+    z_phot_err = z_phot_err.where(~vague)
+    # written back so the aggregator, which recomputes z_best from z_phot,
+    # sees the same thing
+    df['z_phot'] = z_phot
+    df['z_phot_err'] = z_phot_err
     z_best = z_tns.where(z_tns.notna(), z_phot)
     df['z_best'] = z_best
     df['z_source'] = np.where(z_tns.notna(), 'tns_specz',
@@ -798,6 +810,9 @@ def select_wide_candidates(df, mjd_now, days_back=30,
         f'spec-z > {max_z}': gone[gone['z_source'] == 'tns_specz'],
         f'photo-z > {max_z} by > 1 sigma': gone[gone['z_source'] == 'legacy_photz'],
     }
+    z_drops[f'no z, r > {hostless_max_mag}: photo-z error > {WIDE_MAX_PHOTOZ_ERR}'] = \
+        gone[no_z & vague.reindex(gone.index, fill_value=False)]
+    no_z = no_z & ~vague.reindex(gone.index, fill_value=False)
     for st, label in [('hostless', 'no host in LS DR10'),
                       ('star_coincident', 'on a star'),
                       ('host_no_photoz', 'host without DR8 photo-z'),
@@ -2224,8 +2239,15 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
             'tns_type': cand.get('tns_type'),
             'tns_redshift': cand.get('tns_redshift', np.nan),
             'tns_match': cand.get('tns_match', False),
-            # Redshift info
+            # Redshift info. z_best mirrors redshift: the score's V(z) reads
+            # z_best, and before 2026-12-13 only the TNS/NED enrichment set
+            # it, so every selection photo-z (all Rubin targets) scored as
+            # z-unknown.
             'redshift': redshift,
+            'z_best': redshift,
+            'z_phot_err': cand.get('z_phot_err', np.nan),
+            'host_z_status': cand.get('host_z_status', ''),
+            'host_sep_arcsec': cand.get('host_sep_arcsec', np.nan),
             'distmod': distmod,
             'ned_name': ned_name,
             'ned_sep_arcsec': ned_sep,
@@ -4012,9 +4034,10 @@ def main():
         # PRIMARY ORDERING (CSV, top-5 log, PDF, LLAMAS hand-off) is now
         # score_rate, falling back to merit_rate when score is all-NaN.
         try:
-            z_score = pd.to_numeric(
-                summary['z_best'] if 'z_best' in summary.columns
-                else summary.get('redshift'), errors='coerce')
+            z_score = pd.to_numeric(summary.get('z_best'), errors='coerce')
+            if 'redshift' in summary.columns:
+                z_score = z_score.fillna(pd.to_numeric(summary['redshift'],
+                                                       errors='coerce'))
             ledger_counts = ledger_redshift_counts(SCORE_CONFIG.ledger_path)
             # E factor (stamped #4): ONE LST computation for the night, then
             # a vectorized hour-angle map per target. None -> E stays neutral.

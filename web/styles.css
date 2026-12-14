@@ -102,6 +102,8 @@ a.skylink:hover{text-decoration:underline;}
 .am-svg path.trace.up{opacity:.5;stroke-width:1.5;}
 .am-svg path.trace.hi{opacity:1;stroke-width:2.7;}
 .am-svg path.trace.hot{opacity:1;stroke-width:4;}
+.am-svg path.trace-ctx{fill:none;stroke-width:1;opacity:.1;pointer-events:none;}
+.am-svg path.trace-ctx.on{opacity:.4;}
 .am-marker{fill:#e0a020;stroke:#6b4e00;stroke-width:1.3;pointer-events:none;}
 .rn-card{cursor:pointer;}
 .rn-card.pinned{box-shadow:0 0 0 2px #e0a020 inset;}

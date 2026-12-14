@@ -665,7 +665,16 @@ function renderRightNow() {
   }
   svg += `<line class="limit" x1="${ML}" y1="${ay(LIMIT)}" x2="${AMW - MR}" y2="${ay(LIMIT)}"/>` +
     `<text x="${AMW - MR}" y="${ay(LIMIT) - 3}" text-anchor="end" style="font:.62rem var(--mono);fill:var(--err,#b3402e)">airmass ${LIMIT} limit</text>`;
+  // A WDFS leg: the star's whole arc is faint context (drawn once per star);
+  // only the part inside the leg's airmass bin is a trace that lights up.
+  const starOf = (n) => String(n).split("@am")[0];
+  const ctxDrawn = new Set();
   DATA.targets.forEach((t) => {
+    if (hasBin(t) && !ctxDrawn.has(starOf(t.name))) {
+      ctxDrawn.add(starOf(t.name));
+      const c = tracePath(t.airmass);
+      if (c) svg += `<path class="trace-ctx" data-star="${esc(starOf(t.name))}" stroke="${RAW[t.program]}" d="${c}"></path>`;
+    }
     const d = tracePath(t.airmass, t);
     if (d) svg += `<path class="trace" data-name="${esc(t.name)}" stroke="${RAW[t.program]}" d="${d}"></path>`;
   });
@@ -688,11 +697,19 @@ function renderRightNow() {
       mk.style.display = "none";
     }
     amplot.querySelectorAll("path.trace").forEach((p) => p.classList.toggle("hot", p.dataset.name === name));
+    syncCtx();
+  }
+  // A leg's faint arc brightens a little while one of its legs is lit.
+  function syncCtx() {
+    const lit = new Set();
+    amplot.querySelectorAll("path.trace.hi, path.trace.hot").forEach((p) => lit.add(starOf(p.dataset.name)));
+    amplot.querySelectorAll("path.trace-ctx").forEach((c) => c.classList.toggle("on", lit.has(c.dataset.star)));
   }
   function clearMark() {
     const mk = $("marker");
     if (mk) mk.style.display = "none";
     amplot.querySelectorAll("path.trace.hot").forEach((p) => p.classList.remove("hot"));
+    syncCtx();
   }
 
   clock.max = N - 1;

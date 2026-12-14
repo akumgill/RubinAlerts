@@ -455,9 +455,11 @@ class TargetQueueService:
         return by_prog
 
     def plan_preview(self, date: str, moon: Optional[str] = None,
-                     instrument: str = "LLAMAS") -> dict:
+                     instrument: str = "LLAMAS", from_ut: Optional[str] = None,
+                     done: Optional[list] = None) -> dict:
         """GET /v1/plan/preview — live dry-run over the current queue for one
         instrument (LLAMAS or LDSS3): only that instrument's targets are
         scheduled, with that instrument's overhead."""
         from .scheduler_bridge import preview_plan
-        return preview_plan(self, date, moon, instrument)
+        return preview_plan(self, date, moon, instrument,
+                            from_ut=from_ut, done=done)

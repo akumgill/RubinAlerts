@@ -318,6 +318,29 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     6.39 h science, 19.2-min slots, no warnings; standards CD-34d241,
     LTT1020 (04:42, airmass 1.51), HILT600. Package rebuilt in
     nights/dec15_package_final, options table refreshed. 553 tests pass.
+- **Self-driven night: run sheet + mid-night re-plan** (Akum asked whether the
+  package assumed an observer and whether the night can run itself). It
+  cannot: every slew is the TO's, and LLAMAS has no science scripting. The
+  CfA package is a hand-off document; for us the catalogue CSV, finders and
+  timeline are what get used. Built:
+  - `/v1/plan/preview?from_ut=HH:MM|now&done=a,b`: `run_nightly(start_after,
+    done_names)` starts the schedule at from_ut and drops done targets;
+    bright standards are the FULL night's picks minus start and past/done
+    mids (`create_schedule(standards_override=...)`), so LTT1020 does not move
+    and no twilight standard appears mid-night. `match_done` ignores case,
+    spaces and an SN/AT prefix; a bare WDFS name with several legs is
+    ambiguous server-side. Timeline and backup rows now carry `window` and
+    `latest_start` (window end at the airmass limit minus the visit). The
+    ladder warning counts legs already taken.
+  - `scripts/run_sheet.py`: one-page PDF + Markdown, visits in order with
+    the GUI name, Observe setting, acquisition difficulty, latest start,
+    vetting note (`--notes`); backups with windows; rules; the re-plan
+    command. `--from`/`--done`/`--obslog`/`--redo` re-plan (two API calls:
+    the full plan resolves a bare WDFS name to a leg, by logged airmass or
+    else the earliest leg). Refuses a server that ignores from_ut.
+  - Dec 15: both WDFS0956-38 legs have zero slack (the high leg must start
+    04:49); AT2026allh 24 min, AT2026ajis 13 min. Run sheet in the package.
+    560 tests pass.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

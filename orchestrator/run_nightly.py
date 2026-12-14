@@ -123,7 +123,9 @@ def run_nightly(date: str,
                 target_ledger_path: str = None,
                 nights_path: str = None,
                 night_length: str = 'full',
-                history_ledger_path: str = None) -> ObsPlan:
+                history_ledger_path: str = None,
+                start_after=None,
+                done_names=None) -> ObsPlan:
     """Full nightly run: load candidates, apply budgets, generate plan.
 
     Parameters
@@ -165,6 +167,14 @@ def run_nightly(date: str,
         'full' (default), 'first-half' or 'second-half'. Magellan nights are
         routinely split between programs; scheduling twilight-to-twilight on a
         half night books time the program does not own. See planner.night_window.
+
+    start_after : astropy Time, optional
+        Re-plan from this moment (mid-night): the schedule starts here instead
+        of evening twilight. The bright standards keep the full night's picks,
+        minus the start standard and any mid-night one already past.
+    done_names : iterable of str, optional
+        Targets (queue names, exact) already observed tonight: left out of the
+        re-plan, including any bright standard of that name.
 
     Returns
     -------
@@ -250,7 +260,12 @@ def run_nightly(date: str,
     required_minutes_by_target = {}
     pending = []
     completed = []
+    done_set = set(done_names or ())
     for t in targets:
+        if t.name in done_set:
+            # observed earlier tonight (mid-night re-plan)
+            completed.append(t)
+            continue
         # Full required exposure for this target tonight.
         if math.isfinite(t.exposure_minutes):
             required_full = t.exposure_minutes
@@ -299,6 +314,25 @@ def run_nightly(date: str,
     # actually owns (Magellan nights are routinely split between programs).
     evening, morning = calculate_twilight(date, config=config)
     evening, morning = night_window(evening, morning, night_length)
+    standards_override = None
+    if start_after is not None and start_after > evening:
+        # The full night's bright standards, minus what is past or taken. Run
+        # select_standards over the WHOLE night so the picks match the plan
+        # the observer started from.
+        from .planner import select_standards, DEFAULT_STANDARDS_PATH
+        s0, s1, mids = select_standards(
+            standards_path or str(DEFAULT_STANDARDS_PATH), evening, morning,
+            config)
+        done_std = set(done_names or ())
+        mids = [m for m in mids
+                if m.get('name') not in done_std
+                and m.get('time') is not None and m['time'] > start_after]
+        if s1 and s1.get('name') in done_std:
+            s1 = None
+        standards_override = (None, s1, mids)
+        logger.info("Re-plan from %s UT (%d target(s) already done)",
+                    start_after.iso[11:16], len(done_std))
+        evening = start_after
     if str(night_length or 'full').lower() != 'full':
         logger.info("Night length %s: scheduling %s-%s UT (%.2f h)",
                     night_length, evening.iso[11:16], morning.iso[11:16],
@@ -337,6 +371,7 @@ def run_nightly(date: str,
         accountant=accountant,
         ledger=ledger,
         primary_program=primary_program,
+        standards_override=standards_override,
     )
     plan.completed = completed
     plan.multi_group_alerts = multi_group_alerts

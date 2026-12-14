@@ -653,7 +653,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                     prioritizer_scores: dict = None,
                     accountant=None,
                     ledger=None,
-                    primary_program: Optional[str] = None) -> ObsPlan:
+                    primary_program: Optional[str] = None,
+                    standards_override: Optional[tuple] = None) -> ObsPlan:
     """Create the complete observing plan for a night.
 
     Parameters
@@ -683,6 +684,11 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         is demoted to a normal target (still competes in the greedy fill). When
         None (no nights file supplied) ALL mandatory targets are honored —
         backward-compatible behavior.
+    standards_override : (start, end, mids), optional
+        Use these bright standards instead of selecting them. A mid-night
+        re-plan passes the FULL night's picks minus those already past or
+        taken: selecting afresh from "now" would move LTT1020 and invent a
+        twilight start standard in the middle of the night.
 
     Returns
     -------
@@ -745,8 +751,12 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     # blocks the greedy fill must work around — previously they were floating
     # anchors and science was scheduled over them. Start/end standards sit in
     # twilight (before evening / after morning) and consume no dark time.
-    std_start, std_end, std_mid = select_standards(
-        standards_path, evening, morning, config)
+    if standards_override is not None:
+        std_start, std_end, std_mid = standards_override
+        std_mid = list(std_mid or [])
+    else:
+        std_start, std_end, std_mid = select_standards(
+            standards_path, evening, morning, config)
     for smid in (std_mid or []):
         t_mid = smid.get('time')
         if t_mid is None:

@@ -122,6 +122,48 @@ Pause/Stop: "Pause expo" closes the shutter; Resume completes the requested
 time; Stop reads out (headers then carry REXPTIME requested, SEXPTIME shutter,
 DEXPTIME dark time).
 
+## Run sheet and re-plan
+
+Nothing here runs by itself: every slew goes through the TO, and LLAMAS has
+no scripting for science (only the afternoon calibration sequence runs from
+a file). One of us drives the GUI all night; the rest join view-only.
+
+Print the run sheet once the plan is staged on prod: every visit in order,
+the name as the Catalog tab shows it, the Observe-tab setting, how hard the
+acquisition is, and the LATEST start (after it the target sets below its
+airmass limit before the visit can finish). Backups are listed with their
+windows.
+
+```bash
+python scripts/run_sheet.py --date 2026-12-15 \
+    --api https://magnets-collab.onrender.com --key "$STUBBS_KEY" \
+    --notes nights/dec15_stage/notes.yaml --out-dir <package folder>
+```
+
+More than ~10 min behind, or a target lost: re-plan the rest of the night
+rather than shortening exposures. Names as the GUI shows them are fine; a
+bare WDFS name means its earliest leg not yet done.
+
+```bash
+python scripts/run_sheet.py --date 2026-12-15 \
+    --api https://magnets-collab.onrender.com --key "$STUBBS_KEY" \
+    --from now --done "SN2026ajdq,SN2026alag,SN2026ajya,WDFS0238-36,AT2026akwc"
+```
+
+Or from the ObsLog CSV export (SLOW frames count; FAST centring frames do
+not; a WDFS leg is picked from the logged airmass; a partial visit is
+reported, `--redo <name>` keeps it in the plan):
+
+```bash
+python scripts/run_sheet.py --date 2026-12-15 \
+    --api https://magnets-collab.onrender.com --key "$STUBBS_KEY" \
+    --from now --obslog <ObsLog export .csv>
+```
+
+The re-plan keeps the full night's bright standards (LTT1020 at its time,
+HILT600 at the end) and never adds a twilight start standard mid-night.
+`--from` takes UT (HH:MM) or `now`.
+
 ## Never
 
 - Science with the TCS light not green.

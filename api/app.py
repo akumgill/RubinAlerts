@@ -307,9 +307,19 @@ def queue(request: Request, authorization: str = Header(None)):
 
 @app.get("/v1/plan/preview")
 def plan_preview(request: Request, date: str, instrument: str = "LLAMAS",
-                 moon: str = None, authorization: str = Header(None)):
+                 moon: str = None, from_ut: str = None, done: str = None,
+                 authorization: str = Header(None)):
+    """Dry-run plan over the queue. Mid-night re-plan: ``from_ut`` ('HH:MM'
+    UT, or 'now') starts the schedule there, and ``done`` (comma-separated
+    names already observed tonight) leaves those out."""
     _identity(request, authorization)
-    return _guard(lambda: svc.plan_preview(date, moon, instrument))
+    done_list = [d for d in (done or "").split(",") if d.strip()]
+    if from_ut and from_ut.strip().lower() != "now":
+        import re as _re
+        if not _re.fullmatch(r"\d{1,2}:\d{2}", from_ut.strip()):
+            raise HTTPException(400, "from_ut must be HH:MM (UT) or 'now'")
+    return _guard(lambda: svc.plan_preview(date, moon, instrument,
+                                           from_ut=from_ut, done=done_list))
 
 
 @app.get("/v1/plan/block")

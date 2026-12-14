@@ -1,0 +1,471 @@
+#!/usr/bin/env python
+"""The driver's run sheet for a self-observed LLAMAS night, and the mid-night
+re-plan.
+
+We drive LLAMAS ourselves (no support astronomer), so the plan has to be
+something a tired person can act on at 2 am: every visit in order, the name
+exactly as the GUI's Catalog tab shows it, what to set in the Observe tab, how
+hard the acquisition is, and the LATEST start time after which the target sets
+below its airmass limit before the visit can finish. A fixed timeline goes
+stale with the first slow acquisition, so the same script re-plans the rest of
+the night from a given UT, leaving out what is already done.
+
+Full night (before the night, or to print):
+
+    python scripts/run_sheet.py --date 2026-12-15 \\
+        --api https://magnets-collab.onrender.com --key "$STUBBS_KEY" \\
+        --notes nights/dec15_stage/notes.yaml --out-dir <package folder>
+
+Re-plan mid-night (UT, or 'now'; names as typed in the GUI are fine):
+
+    python scripts/run_sheet.py --date 2026-12-15 --api ... --key ... \\
+        --from 05:10 --done "SN2026ajdq,SN2026alag,SN2026ajya,WDFS0238-36,AT2026akwc"
+
+    # or let the ObsLog CSV export say what was taken:
+    ... --from now --obslog LLAMAS_obslog.csv
+
+A bare standard name ("WDFS0238-36") is resolved to the leg it must be: from
+the ObsLog airmass when given, otherwise the earliest leg of the full-night
+plan not yet marked done. The resolution is printed.
+
+Writes RunSheet_<YYYYMMDD>[_from<HHMM>].md and .pdf to --out-dir, and prints
+the Markdown.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _REPO)
+
+logger = logging.getLogger(__name__)
+
+PROD_API = "https://magnets-collab.onrender.com"
+
+RULES = [
+    "Each visit: Catalog tab, pick the name, Send to TCS (Both to Observe "
+    "and TCS), tell the TO. When TCS and ADC are green: Observe tab, Single, "
+    "SLOW, the frames below, Start. Then ObsLog: Load, comment, Save to FITS.",
+    "WDFS legs are mandatory and tied to their airmass. Take them at their "
+    "time; if something has to go, drop a science target.",
+    "Past a target's latest start, skip it: it sets below its airmass limit "
+    "before the visit can finish. For a WDFS leg the latest start is only the "
+    "edge of its airmass bin: a few minutes late moves the airmass by about "
+    "0.02, so take it anyway.",
+    "Running more than about 10 min late, or a target lost: re-plan (command "
+    "at the bottom). Do not shorten exposures to catch up.",
+    "Never take science with the TCS light not green. CCD light red: stop "
+    "and call support.",
+]
+
+
+# --- plan access ------------------------------------------------------------
+
+def fetch_plan(api: str, key: str, date: str, instrument: str = "LLAMAS",
+               from_ut: str = None, done: list = None) -> dict:
+    q = {"date": date, "instrument": instrument}
+    if from_ut:
+        q["from_ut"] = from_ut
+    if done:
+        q["done"] = ",".join(done)
+    req = urllib.request.Request(
+        f"{api.rstrip('/')}/v1/plan/preview?{urllib.parse.urlencode(q)}",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.loads(r.read())
+
+
+def _ut_minutes(hhmm) -> float:
+    """'04:42' -> minutes after 12:00 UT (a Chilean night sorts across UT
+    midnight). Unknown -> +inf."""
+    try:
+        h, m = str(hhmm).strip()[:5].split(":")
+        return (int(h) * 60 + int(m) - 720) % 1440
+    except (ValueError, AttributeError):
+        return float("inf")
+
+
+def _bin(name: str):
+    """'WDFS0238-36@am1.5-1.74' -> (1.5, 1.74); None for a non-leg."""
+    m = re.search(r"@am([\d.]+)-([\d.]+)$", name or "")
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def _bin_text(name: str) -> str:
+    return str(name).split("@am", 1)[1] if "@am" in str(name) else ""
+
+
+def _star(name: str) -> str:
+    return "".join(str(name).split("@am")[0].split()).lower()
+
+
+# --- what has been done -------------------------------------------------------
+
+def obslog_done(path: str) -> list:
+    """(object name, n science frames, median airmass) per object from the
+    LLAMAS ObsLog CSV export. FAST frames (centering) and quick-look copies
+    do not count."""
+    import pandas as pd
+    from orchestrator.night_history import llamas_obslog_records
+    recs = llamas_obslog_records(pd.read_csv(path))
+    by_obj: dict = {}
+    for r in recs:
+        if r["imagetyp"] != "science" or not r["object_name_raw"]:
+            continue
+        o = by_obj.setdefault(r["object_name_raw"], {"files": set(), "am": []})
+        o["files"].add(r["filename"])
+        if r.get("airmass") == r.get("airmass"):     # not NaN
+            o["am"].append(r["airmass"])
+    out = []
+    for name, o in by_obj.items():
+        am = sorted(o["am"])
+        out.append((name, len(o["files"]), am[len(am) // 2] if am else None))
+    return out
+
+
+def resolve_done(tokens: list, full_plan: dict) -> tuple:
+    """Turn typed names (and ObsLog objects) into the names the queue uses,
+    resolving a bare standard name to one airmass leg.
+
+    ``tokens`` is a list of (name, n_frames or None, airmass or None).
+    Returns (names to send, notes to print)."""
+    legs: dict = {}
+    order = {}
+    for i, e in enumerate(full_plan.get("timeline", [])):
+        order[e["target"]] = i
+    for e in list(full_plan.get("timeline", [])) + list(full_plan.get("overflow", [])):
+        n = e["target"]
+        if _bin(n):
+            legs.setdefault(_star(n), []).append(n)
+    planned_frames = {"".join(e["target"].split()).lower(): e.get("n_exp")
+                      for e in full_plan.get("timeline", [])}
+    names, notes, taken = [], [], set()
+    for tok, n_frames, am in tokens:
+        t = str(tok).strip()
+        if not t:
+            continue
+        cands = [] if "@am" in t else [l for l in legs.get(_star(t), [])
+                                       if l not in taken]
+        if cands:
+            if am is not None:
+                inside = [l for l in cands if _bin(l)[0] <= am <= _bin(l)[1]]
+                pick = (inside or sorted(
+                    cands, key=lambda l: min(abs(am - _bin(l)[0]),
+                                             abs(am - _bin(l)[1]))))[0]
+                why = f"airmass {am:.2f}"
+            else:
+                pick = sorted(cands, key=lambda l: order.get(l, 1e9))[0]
+                why = "earliest leg in the plan"
+            notes.append(f"{t} -> {pick} ({why})")
+            t = pick
+        taken.add(t)
+        names.append(t)
+        want = planned_frames.get("".join(t.split()).lower())
+        if n_frames is not None and want and n_frames < want:
+            notes.append(f"{t}: {n_frames} of {want} frames, counted as done "
+                         f"(add --redo {''.join(str(tok).split())} to re-take it)")
+    return names, notes
+
+
+# --- the sheet ----------------------------------------------------------------
+
+def acquisition_note(kind: str, mag) -> str:
+    if kind == "bright":
+        return "bright: one FAST look; check peak < 65k ADU"
+    if kind == "wdfs":
+        return "G 18: shows in one FAST look"
+    if mag is None:
+        return "check against the finder"
+    if mag <= 19.5:
+        return "should show in one FAST look"
+    if mag <= 21.0:
+        return "FAST look; match the host to the finder"
+    return "faint: difference of two white-light images vs finder"
+
+
+def _shift(hhmm: str, hours: int) -> str:
+    try:
+        h, m = (int(x) for x in hhmm.split(":"))
+    except (ValueError, AttributeError):
+        return "--:--"
+    return f"{(h + hours) % 24:02d}:{m:02d}"
+
+
+def build_rows(plan: dict, notes: dict = None) -> tuple:
+    """(visits, backups) for the sheet, visits in observing order with the
+    planner's bright standards placed at their times."""
+    from orchestrator.obsfiles import catalog_name
+    notes = notes or {}
+    tz = int(re.sub(r"[^\d-]", "", plan.get("tz_offset") or "UTC-3") or -3)
+    replan = bool(plan.get("replanned_from"))
+    visits = []
+    for e in plan.get("timeline", []):
+        name = e["target"]
+        start, _, end = (e.get("utc") or "").partition("-")
+        b = _bin(name)
+        kind = ("wdfs" if b else
+                "warm-up" if str(e.get("tier")) == "P0" else "science")
+        n_exp, exp_sec = e.get("n_exp"), e.get("exp_sec")
+        if not (n_exp and exp_sec):
+            from orchestrator.obsfiles import split_subexposures
+            n_exp, exp_sec = split_subexposures(e.get("exp_min"))
+        mag = e.get("mag")
+        what = {"wdfs": f"WDFS leg, airmass {_bin_text(name)}" if b else "",
+                "warm-up": "warm-up (SN Ia)",
+                "science": f"science {e.get('tier') or ''}".strip()}[kind]
+        visits.append({
+            "start": start, "end": end, "chile": _shift(start, tz),
+            "latest": e.get("latest_start") or "--",
+            "gui": catalog_name(name), "name": name, "what": what,
+            "mag": ("--" if mag is None else
+                    f"{'G' if kind == 'wdfs' else 'r'} {mag:g}"),
+            "observe": f"{int(n_exp)} x {int(exp_sec)} s",
+            "acq": acquisition_note(kind, mag),
+            "note": notes.get(name, ""),
+            "_key": _ut_minutes(start),
+        })
+    for s in plan.get("standards") or []:
+        role = s.get("role")
+        if role == "start" and replan:
+            continue
+        if role == "start":
+            when, key = f"before {plan.get('twilight_start') or '--'}", -1.0
+        elif role == "end":
+            when, key = f"after {plan.get('twilight_end') or '--'}", float("inf")
+        else:
+            when, key = s.get("utc") or "--", _ut_minutes(s.get("utc"))
+        visits.append({
+            "start": when, "end": "", "chile": (_shift(s["utc"], tz)
+                                                if role == "mid" and s.get("utc")
+                                                else "twilight"),
+            "latest": "--", "gui": catalog_name(s["name"]), "name": s["name"],
+            "what": {"start": "bright std, pointing check",
+                     "mid": "bright std", "end": "bright std"}[role],
+            "mag": "--" if s.get("vmag") is None else f"V {s['vmag']:g}",
+            "observe": "1 x 60 s",
+            "acq": acquisition_note("bright", None)
+                   + ("; centre once here" if role == "start" else ""),
+            "note": "", "_key": key,
+        })
+    visits.sort(key=lambda r: r["_key"])
+    backups = []
+    for o in plan.get("overflow", []):
+        reason = str(o.get("reason", "")).lower()
+        if "airmass" in reason or "not observable" in reason or _bin(o["target"]):
+            continue
+        backups.append({
+            "gui": catalog_name(o["target"]), "name": o["target"],
+            "tier": o.get("tier") or "",
+            "mag": "--" if o.get("mag") is None else f"r {o['mag']:g}",
+            "observe": (f"{o['n_exp']} x {o['exp_sec']} s"
+                        if o.get("n_exp") else "--"),
+            "window": o.get("window") or "--",
+            "latest": o.get("latest_start") or "--",
+            "note": notes.get(o["target"], ""),
+        })
+    return visits, backups
+
+
+def _header(plan: dict, date: str) -> list:
+    tz = plan.get("tz_offset") or "UTC-3"
+    lines = []
+    if plan.get("replanned_from"):
+        lines.append(f"RE-PLAN from {plan['replanned_from']} UT. "
+                     f"Done: {', '.join(plan.get('done') or []) or 'nothing'}.")
+    span = ("Rest of the night" if plan.get("replanned_from")
+            else "Twilight")
+    lines.append(
+        f"Night of {date}, LLAMAS. {span} {plan.get('twilight_start')}-"
+        f"{plan.get('twilight_end')} UT ({plan.get('twilight_start_local')}-"
+        f"{plan.get('twilight_end_local')} Chile, {tz}; Eastern = Chile - 2 h). "
+        f"{plan.get('n_scheduled', 0)} visits, "
+        f"{plan.get('scheduled_science_hours', 0)} h.")
+    for w in plan.get("warnings") or []:
+        lines.append(f"WARNING: {w}")
+    for u in plan.get("done_unmatched") or []:
+        lines.append(f"NOT MATCHED (still in the plan): {u}")
+    return lines
+
+
+def replan_command(api: str, date: str) -> str:
+    return (f'python scripts/run_sheet.py --date {date} --api {api} '
+            f'--key "$STUBBS_KEY" --from now --done "<names taken so far>"')
+
+
+def render_markdown(plan, visits, backups, date, api, extra_notes) -> str:
+    L = [f"# Run sheet, {date}", ""]
+    L += [f"{x}  " for x in _header(plan, date)] + [""]
+    for n in extra_notes:
+        L.append(f"- {n}")
+    if extra_notes:
+        L.append("")
+    L += ["| # | UT | Chile | Latest start | GUI name | What | Mag | Observe "
+          "(Single, SLOW) | Acquisition | Note |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    for i, r in enumerate(visits, 1):
+        ut = r["start"] + (f"-{r['end']}" if r["end"] else "")
+        L.append(f"| {i} | {ut} | {r['chile']} | {r['latest']} | "
+                 f"**{r['gui']}** | {r['what']} | {r['mag']} | {r['observe']} "
+                 f"| {r['acq']} | {r['note']} |")
+    if backups:
+        L += ["", "**Backups** (in the planner's order; take one only if it is "
+              "inside its window with time to finish):", "",
+              "| GUI name | Tier | Mag | Observe | Window (UT) | Latest start | Note |",
+              "|---|---|---|---|---|---|---|"]
+        for b in backups:
+            L.append(f"| {b['gui']} | {b['tier']} | {b['mag']} | {b['observe']} "
+                     f"| {b['window']} | {b['latest']} | {b['note']} |")
+    L += ["", "**Rules**", ""] + [f"{i}. {r}" for i, r in enumerate(RULES, 1)]
+    L += ["", "**Re-plan**", "", "```", replan_command(api, date), "```", ""]
+    return "\n".join(L)
+
+
+def render_tex(plan, visits, backups, date, api, extra_notes) -> str:
+    from orchestrator.obsfiles import _tex_escape as esc
+    L = [r"\documentclass[10pt]{article}",
+         r"\usepackage[landscape,margin=1.2cm]{geometry}",
+         r"\usepackage{longtable,array}",
+         r"\usepackage[T1]{fontenc}",
+         r"\pagestyle{empty}\setlength{\parindent}{0pt}",
+         r"\renewcommand{\arraystretch}{1.25}",
+         r"\begin{document}\footnotesize",
+         r"{\large\bfseries Run sheet, " + esc(date) + r"}\\[2pt]"]
+    for x in _header(plan, date):
+        L.append(esc(x).replace("WARNING:", r"\textbf{WARNING:}") + r"\\")
+    for n in extra_notes:
+        L.append(r"-- " + esc(n) + r"\\")
+    L += [r"\begin{longtable}{r l l l >{\bfseries}l p{3.7cm} l l p{4.4cm} p{4.2cm}}",
+          r"\# & UT & Chile & Latest & GUI name & What & Mag & Observe & "
+          r"Acquisition & Note\\\hline\endhead"]
+    for i, r in enumerate(visits, 1):
+        ut = r["start"] + (f"--{r['end']}" if r["end"] else "")
+        L.append(" & ".join([str(i), esc(ut), esc(r["chile"]), esc(r["latest"]),
+                             esc(r["gui"]), esc(r["what"]), esc(r["mag"]),
+                             esc(r["observe"]), esc(r["acq"]), esc(r["note"])])
+                 + r"\\")
+    L.append(r"\end{longtable}")
+    if backups:
+        L += [r"\par\noindent\begin{minipage}{\linewidth}",
+              r"\textbf{Backups} (planner's order; only inside the window with "
+              r"time to finish)\\[2pt]",
+              r"\begin{tabular}{>{\bfseries}l l l l l l p{7cm}}",
+              r"GUI name & Tier & Mag & Observe & Window (UT) & Latest & Note\\\hline"]
+        for b in backups:
+            L.append(" & ".join(esc(b[k]) for k in
+                                ("gui", "tier", "mag", "observe", "window",
+                                 "latest", "note")) + r"\\")
+        L.append(r"\end{tabular}\end{minipage}\par\medskip")
+    L.append(r"\textbf{Rules}\begin{enumerate}\setlength{\itemsep}{0pt}")
+    L += [r"\item " + esc(r) for r in RULES]
+    L += [r"\end{enumerate}",
+          r"\textbf{Re-plan:} \texttt{"
+          + esc(replan_command(api, date)).replace("--", "-{}-") + "}",
+          r"\end{document}"]
+    return "\n".join(L) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--date", required=True, help="night (local date) YYYY-MM-DD")
+    ap.add_argument("--instrument", default="LLAMAS")
+    ap.add_argument("--api")
+    ap.add_argument("--key")
+    ap.add_argument("--plan-json", help="saved preview (full night only)")
+    ap.add_argument("--from", dest="from_ut",
+                    help="re-plan from this UT (HH:MM) or 'now'")
+    ap.add_argument("--done", default="",
+                    help="comma-separated names already observed tonight")
+    ap.add_argument("--obslog", help="LLAMAS ObsLog CSV export: its science "
+                                     "frames count as done")
+    ap.add_argument("--redo", default="",
+                    help="comma-separated names to keep in the plan even if "
+                         "the ObsLog shows frames (a partial visit to re-take)")
+    ap.add_argument("--notes", help="YAML {queue name: note} printed per target")
+    ap.add_argument("--out-dir", default=".")
+    ap.add_argument("--no-pdf", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    notes = {}
+    if args.notes:
+        import yaml
+        notes = {str(k): str(v) for k, v in (yaml.safe_load(open(args.notes)) or {}).items()}
+
+    extra = []
+    if args.plan_json:
+        if args.from_ut or args.done or args.obslog:
+            logger.error("a re-plan needs the live queue: give --api and --key")
+            return 2
+        plan = json.load(open(args.plan_json))
+    elif args.api and args.key:
+        tokens = [(d, None, None) for d in args.done.split(",") if d.strip()]
+        if args.obslog:
+            tokens += obslog_done(args.obslog)
+        redo = {"".join(r.split()).lower() for r in args.redo.split(",") if r.strip()}
+        tokens = [t for t in tokens if "".join(str(t[0]).split()).lower() not in redo]
+        done = []
+        if args.from_ut or tokens:
+            full = fetch_plan(args.api, args.key, args.date, args.instrument)
+            done, extra = resolve_done(tokens, full)
+        plan = fetch_plan(args.api, args.key, args.date, args.instrument,
+                          from_ut=args.from_ut, done=done)
+        if args.from_ut and not plan.get("replanned_from"):
+            # a server older than the re-plan ignores from_ut and returns the
+            # full night, which would look like a valid re-plan
+            logger.error("the server at %s does not re-plan (no "
+                         "replanned_from in its answer): redeploy it", args.api)
+            return 1
+    else:
+        logger.error("give --api and --key, or --plan-json")
+        return 2
+
+    visits, backups = build_rows(plan, notes)
+    # the re-plan line printed on the sheet is for the night: the shared site,
+    # even when the sheet was made from a local copy
+    api = (args.api if args.api and "localhost" not in args.api
+           and "127.0.0.1" not in args.api else PROD_API)
+    md = render_markdown(plan, visits, backups, args.date, api, extra)
+    stem = "RunSheet_" + args.date.replace("-", "")
+    if plan.get("replanned_from"):
+        stem += "_from" + plan["replanned_from"].replace(":", "")
+    out = os.path.expanduser(args.out_dir)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, stem + ".md"), "w") as f:
+        f.write(md)
+    print(md)
+    if args.no_pdf:
+        return 0
+    if not shutil.which("pdflatex"):
+        logger.warning("pdflatex not on PATH: Markdown only")
+        return 0
+    tex = os.path.join(out, stem + ".tex")
+    with open(tex, "w") as f:
+        f.write(render_tex(plan, visits, backups, args.date, api, extra))
+    for _ in range(2):      # longtable settles column widths on the 2nd pass
+        proc = subprocess.run(["pdflatex", "-interaction=nonstopmode",
+                               "-halt-on-error", "-output-directory", out, tex],
+                              capture_output=True, text=True)
+    if proc.returncode != 0:
+        logger.error("pdflatex failed:\n%s",
+                     "\n".join(proc.stdout.strip().split("\n")[-20:]))
+        return 1
+    for ext in (".aux", ".log", ".out", ".tex"):
+        try:
+            os.remove(os.path.join(out, stem + ext))
+        except OSError:
+            pass
+    logger.info("wrote %s", os.path.join(out, stem + ".pdf"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

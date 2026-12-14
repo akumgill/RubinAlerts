@@ -213,8 +213,57 @@ def _empty_night(date: str, moon: str, instrument: str, cfg) -> dict:
     }
 
 
+def night_time(date: str, hhmm: str):
+    """'05:10' on the night of ``date`` -> astropy Time. The night spans UT
+    midnight at LCO: 12:00-23:59 UT is ``date``, 00:00-11:59 the next day.
+    'now' is the current clock."""
+    from datetime import datetime, timedelta
+    from astropy.time import Time
+    if str(hhmm).strip().lower() == "now":
+        return Time.now()
+    h, m = (int(x) for x in str(hhmm).strip()[:5].split(":"))
+    day = datetime.strptime(date, "%Y-%m-%d")
+    if h < 12:
+        day += timedelta(days=1)
+    return Time(day.replace(hour=h, minute=m), scale="utc")
+
+
+def _norm_name(n: str) -> str:
+    n = "".join(str(n).split()).lower()
+    for pre in ("sn", "at"):
+        if n.startswith(pre) and n[len(pre):len(pre) + 2].isdigit():
+            return n[len(pre):]
+    return n
+
+
+def match_done(tokens, names) -> tuple:
+    """Observer-typed names -> exact queue names. Case, spaces and an SN/AT
+    prefix are ignored ("AT2026akwc", "at 2026akwc", "2026akwc"). A standard
+    with several airmass legs needs its leg ("WDFS0238-36@am1.0-1.2"): the
+    bare star name is ambiguous and is returned unmatched rather than
+    guessed. Returns (matched, unmatched)."""
+    by_norm: dict = {}
+    for n in names:
+        by_norm.setdefault(_norm_name(n), []).append(n)
+        if "@am" in n:
+            by_norm.setdefault(_norm_name(n.split("@am")[0]), []).append(n)
+    matched, unmatched = [], []
+    for tok in tokens:
+        tok = str(tok).strip()
+        if not tok:
+            continue
+        hits = sorted(set(by_norm.get(_norm_name(tok), [])))
+        if len(hits) == 1:
+            matched.append(hits[0])
+        else:
+            unmatched.append(tok + (" (ambiguous: " + ", ".join(hits) + ")"
+                                    if hits else ""))
+    return matched, unmatched
+
+
 def preview_plan(service, date: str, moon: str = None,
-                 instrument: str = "LLAMAS", work_dir: str = None) -> dict:
+                 instrument: str = "LLAMAS", work_dir: str = None,
+                 from_ut: str = None, done=None) -> dict:
     """Run the orchestrator over the live queue for one instrument; return the
     preview dict. LLAMAS and LDSS3 are parallel systems: only this instrument's
     targets (plus EITHER) are scheduled, with this instrument's overhead.
@@ -224,6 +273,10 @@ def preview_plan(service, date: str, moon: str = None,
     stateless. ``preview_block`` passes ONE directory for a run of nights so
     the ledger and the budget carry between them — that is what stops the same
     target being planned twice across consecutive nights.
+
+    ``from_ut`` ('HH:MM' UT on the night, or 'now') and ``done`` (names
+    already observed tonight) re-plan the rest of the night mid-run: the
+    schedule starts at ``from_ut`` and leaves the done targets out.
     """
     from orchestrator.run_nightly import run_nightly
     from orchestrator.config import LLAMASConfig
@@ -255,6 +308,19 @@ def preview_plan(service, date: str, moon: str = None,
         key_name = t.name or f"{t.program}-{t.id}"
         id_to_tier[(t.program, key_name)] = t.priority
 
+    start_after = night_time(date, from_ut) if from_ut else None
+    universe = [t.name for t in active if t.name]
+    if done:
+        # the night's bright standards can be "done" too (LTT1020 mid-night)
+        from orchestrator.planner import (calculate_twilight, night_window,
+                                          select_standards,
+                                          DEFAULT_STANDARDS_PATH)
+        ev, mo = night_window(*calculate_twilight(date, config=cfg),
+                              night_length_for(date, instrument))
+        s0, s1, mids = select_standards(str(DEFAULT_STANDARDS_PATH), ev, mo, cfg)
+        universe += [x["name"] for x in [s0, s1, *mids] if x]
+    done_matched, done_unmatched = match_done(done or [], universe)
+
     with (contextlib.nullcontext(work_dir) if work_dir
           else tempfile.TemporaryDirectory()) as tmp:
         csv_path = str(Path(tmp) / "queue.csv")
@@ -265,10 +331,23 @@ def preview_plan(service, date: str, moon: str = None,
             moon_phase=moon, output_dir=tmp, from_rubinalerts=False,
             config=cfg, night_length=night_length_for(date, instrument),
             target_ledger_path=str(Path(tmp) / "block_ledger.json"),
+            start_after=start_after, done_names=done_matched,
         )
 
     def _hhmm(t):
         return t.datetime.strftime("%H:%M") if t is not None else "--:--"
+
+    def _window(tgt, visit_min):
+        """Usable window at the target's airmass limit, and the latest UT a
+        visit of ``visit_min`` can start and still finish inside it."""
+        ws, we = getattr(tgt, "window_start", None), getattr(tgt, "window_end", None)
+        if ws is None or we is None:
+            return {}
+        out = {"window": f"{_hhmm(ws)}-{_hhmm(we)}"}
+        if visit_min and math.isfinite(visit_min):
+            import astropy.units as u
+            out["latest_start"] = _hhmm(we - visit_min * u.min)
+        return out
 
     timeline = []
     for e in plan.scheduled:
@@ -290,15 +369,26 @@ def preview_plan(service, date: str, moon: str = None,
             "slot_min": None if (e.start is None or e.end is None)
                         else round((e.end - e.start).to_value("min"), 1),
             "airmass": None if not math.isfinite(e.airmass) else round(e.airmass, 2),
+            "n_exp": e.n_exp, "exp_sec": e.exp_sec,
+            **_window(tgt, e.charged_minutes),
         })
 
     overflow = []
     for tgt in plan.backup:
-        overflow.append({
+        row = {
             "target": tgt.name, "program": tgt.program,
             "tier": _tier_of(tgt, id_to_tier),
             "reason": "below the line for tonight (time/priority)",
-        })
+            "ra": round(tgt.ra_deg, 4), "dec": round(tgt.dec_deg, 4),
+            "mag": None if not math.isfinite(tgt.mag) else round(tgt.mag, 1),
+        }
+        if math.isfinite(tgt.exposure_minutes):
+            n_exp, exp_sec = cfg.split_visit(int(round(tgt.exposure_minutes * 60)))
+            row.update({"exp_min": round(tgt.exposure_minutes, 1),
+                        "n_exp": n_exp, "exp_sec": exp_sec})
+            row.update(_window(tgt, tgt.exposure_minutes
+                               + cfg.visit_overhead_minutes))
+        overflow.append(row)
     for tgt in getattr(plan, "unschedulable_mandatory", []):
         overflow.append({
             "target": tgt.name, "program": tgt.program,
@@ -350,8 +440,21 @@ def preview_plan(service, date: str, moon: str = None,
         nm = t.name or ""
         if "@am" in nm:
             submitted_legs.setdefault(nm.split("@am")[0], []).append(nm)
+    # legs already taken tonight (mid-night re-plan) count toward the ladder
+    done_legs: dict = {}
+    for nm in done_matched:
+        if "@am" in nm:
+            done_legs.setdefault(nm.split("@am")[0], []).append(nm)
     for star, subs in submitted_legs.items():
         got = scheduled_legs.get(star, [])
+        n_done = len(done_legs.get(star, []))
+        if n_done:
+            if len(subs) >= 2 and len(got) + n_done < 2:
+                warnings.append(
+                    f"{star}: {n_done} leg taken, none left in the plan: "
+                    f"that is a flux-calibration visit, NOT an extinction "
+                    f"curve.")
+            continue
         if len(subs) >= 2 and len(got) == 1:
             warnings.append(
                 f"{star}: only 1 of {len(subs)} airmass legs scheduled — that is "
@@ -381,6 +484,10 @@ def preview_plan(service, date: str, moon: str = None,
         "timeline": timeline,
         "overflow": overflow,
         "standards": _planner_standards(plan),
+        "replanned_from": (start_after.datetime.strftime("%H:%M")
+                           if start_after is not None else None),
+        "done": done_matched,
+        "done_unmatched": done_unmatched,
     }
 
 

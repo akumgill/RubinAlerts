@@ -92,6 +92,28 @@ def test_tabletop_pick_rows_ztf_floor_and_warmups():
     assert len(picked) == 4
 
 
+def test_tabletop_exclude_vetted_out_targets():
+    """--exclude drops named rows (any id column, TNS space optional) so the
+    next-ranked rows fill the --top count."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "tabletop_night", os.path.join(os.path.dirname(__file__), "..", "..",
+                                       "scripts", "tabletop_night.py"))
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    df = pd.DataFrame({
+        "tns_name": ["AT 2026aaa", None, "SN 2026bbb", None],
+        "ztf_oid": [None, None, "ZTF26xyz", None],
+        "diaObjectId": [None, "171141216560218128", None, "171198427698823285"],
+        "score_rate": [4, 3, 2, 1], "surveys": ["Rubin"] * 4, "keywords": [""] * 4})
+    kept, hit = tt.drop_excluded(df, ["171141216560218128", "AT2026aaa", "nope"])
+    assert list(kept.index) == [2, 3]
+    assert hit == {"171141216560218128", "AT2026AAA"}
+    kept, _ = tt.drop_excluded(df, ["ZTF26xyz"])
+    assert list(kept.index) == [0, 1, 3]
+    picked, _ = tt.pick_rows(tt.drop_excluded(df, ["AT 2026aaa"])[0], top=2)
+    assert list(picked.index) == [1, 2]
+
+
 def test_bridge_marks_p0_warmups():
     from types import SimpleNamespace as NS
     from api.scheduler_bridge import _keywords_for

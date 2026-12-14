@@ -308,3 +308,38 @@ def test_mock_generator_reads_a_live_queue(monkeypatch):
     assert math.isfinite(std.airmass_min) and math.isfinite(std.airmass_max)
     # a plain science target must not look like a standard
     assert not math.isfinite(got[0].airmass_min)
+
+
+def test_fits_adapter_reads_llamas_header_dialect(tmp_path):
+    """The LLAMAS primary header ("Operating LLAMAS" v1.1.0 appendix) has no
+    EXPTIME, a date-only DATE-OBS plus UTC, MJD-OBS, RA-TARG in decimal
+    degrees and PRODCATG; each frame has a *_mef_white.fits quick-look copy.
+    Before 2026-12-13 every LLAMAS frame came out with exptime 0 (dropped as
+    'no exposure time') and a midnight start."""
+    from astropy.io import fits
+    adapter = _load_script("ingest_fits_night.py")
+    from orchestrator.night_history import science_records
+
+    def frame(name, prod, obj):
+        h = fits.Header()
+        h["INSTRUME"] = "LLAMAS"; h["OBJECT"] = obj; h["PRODCATG"] = prod
+        h["RA"] = 80.94579166666665; h["DEC"] = -68.73997222222222
+        h["RA-TARG"] = 80.94595833333332; h["DEC-TARG"] = -68.74
+        h["DATE-OBS"] = "2026-02-24"; h["UTC"] = "04:11:06"
+        h["MJD-OBS"] = 61095.174391155
+        h["REXPTIME"] = 600.0; h["SEXPTIME"] = 600.03
+        fits.PrimaryHDU(header=h).writeto(tmp_path / name)
+
+    frame("LLAMAS_2026-02-24_04-22-12.3_SCI22_mef.fits", "SCI.R-SL", "field_14")
+    frame("LLAMAS_2026-02-24_04-22-12.3_SCI22_mef_white.fits", "SCI.R-SL", "field_14")
+    frame("LLAMAS_2026-02-24_19-00-00.0_CAL_mef.fits", "CAL.R-ARC", "arc")
+    recs = adapter.load_night_dir(str(tmp_path))
+    assert len(recs) == 2                       # the white-light copy is skipped
+    sci = [r for r in recs if r["object_name_raw"] == "field_14"][0]
+    assert sci["exptime_s"] == pytest.approx(600.03)
+    assert sci["mjd"] == pytest.approx(61095.174391155)
+    assert sci["utc_start"].startswith("2026-02-24T04:11:06")
+    assert sci["ra"] == pytest.approx(80.94595833333332)
+    kept, dropped = science_records(recs)
+    assert [r["object_name_raw"] for r in kept] == ["field_14"]
+    assert dropped[0][1] == "image type calibration"

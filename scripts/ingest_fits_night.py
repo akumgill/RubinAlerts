@@ -18,6 +18,13 @@ The actual LCO/Magellan delivery location and header dialect are unknown;
   DATE-OBS  -> utc_start; ISO 'YYYY-MM-DDThh:mm:ss[.s]' (also tries UT-DATE +
                UT-TIME pair)
   INSTRUME  -> instrument        (also tries INSTRUMENT); default LLAMAS
+LLAMAS dialect ("Operating LLAMAS" v1.1.0 appendix, checked 2026-12-13): the
+primary header has no EXPTIME (REXPTIME requested, SEXPTIME actual shutter;
+the extensions' EXPTIME is 0.0), DATE-OBS is the date only with the start
+time in UTC (MJD-OBS has both), RA/DEC are the telescope in decimal degrees
+and RA-TARG/DEC-TARG the catalogue target, PRODCATG says SCI.* or CAL.*, and
+each frame has a quick-look copy *_mef_white.fits (plus *_diff.fits
+difference images), which are not exposures and are skipped.
 Everything downstream (association, accounting, dashboard) consumes only the
 canonical record and needs no change when the dialect lands.
 =============================================================================
@@ -71,19 +78,36 @@ def _parse_angle(value, is_ra: bool) -> float:
 def record_from_header(header, filename: str) -> dict:
     """FITS header -> canonical observation record (see module docstring for
     the assumed dialect — this function is the swap point)."""
-    ra = _parse_angle(_first(header, "RA", "RA-D", "TELRA"), is_ra=True)
-    dec = _parse_angle(_first(header, "DEC", "DEC-D", "TELDEC"), is_ra=False)
+    # LLAMAS: the catalogue target (RA-TARG, decimal degrees) is what the
+    # queue knows; RA is the telescope after any centring offset.
+    ra = _parse_angle(_first(header, "RA-TARG", "RA", "RA-D", "TELRA"), is_ra=True)
+    dec = _parse_angle(_first(header, "DEC-TARG", "DEC", "DEC-D", "TELDEC"),
+                       is_ra=False)
     utc = _first(header, "DATE-OBS", "DATE_OBS")
+    if utc is not None and "T" not in str(utc) and _first(header, "UTC", "UT"):
+        utc = f"{utc}T{_first(header, 'UTC', 'UT')}"     # LLAMAS: date + UTC
     if utc is None:
         d, t = _first(header, "UT-DATE"), _first(header, "UT-TIME")
         utc = f"{d}T{t}" if d and t else ""
-    exptime = _first(header, "EXPTIME", "EXPOSURE", "ITIME")
+    # SEXPTIME = actual shutter time (differs from REXPTIME after a pause)
+    exptime = _first(header, "EXPTIME", "SEXPTIME", "REXPTIME", "EXPOSURE",
+                     "ITIME")
     mjd = None
     try:
         from astropy.time import Time
-        mjd = float(Time(str(utc)).mjd) if utc else None
+        mjd_obs = _first(header, "MJD-OBS")
+        if mjd_obs is not None:
+            mjd = float(mjd_obs)
+            if not utc or "T" not in str(utc):
+                utc = Time(mjd, format="mjd").isot
+        elif utc:
+            mjd = float(Time(str(utc)).mjd)
     except Exception:
         pass
+    prod = str(_first(header, "PRODCATG") or "").upper()
+    imagetyp = _first(header, "IMAGETYP", "OBSTYPE")
+    if imagetyp is None and prod:
+        imagetyp = "science" if prod.startswith("SCI") else "calibration"
     return {
         "utc_start": str(utc or ""),
         "mjd": mjd,
@@ -92,15 +116,25 @@ def record_from_header(header, filename: str) -> dict:
         "object_name_raw": str(_first(header, "OBJECT", "OBJNAME",
                                       "TARGNAME") or ""),
         "exptime_s": float(exptime) if exptime is not None else 0.0,
-        "instrument": str(_first(header, "INSTRUME", "INSTRUMENT") or "LLAMAS"),
+        "instrument": str(_first(header, "INSTRUME", "INSTRUMENT") or "LLAMAS").strip(),
         "filename": os.path.basename(filename),
+        **({"imagetyp": str(imagetyp).strip()} if imagetyp is not None else {}),
     }
+
+
+# LLAMAS quick-look products written beside the raw frames: not exposures.
+_DERIVED_RE = re.compile(r"_(mef_white|white|diff)\.fits(\.gz)?$", re.I)
 
 
 def load_night_dir(fits_dir: str) -> list[dict]:
     from astropy.io import fits as pyfits
     paths = sorted(glob.glob(os.path.join(fits_dir, "*.fits"))
                    + glob.glob(os.path.join(fits_dir, "*.fits.gz")))
+    derived = [p for p in paths if _DERIVED_RE.search(p)]
+    if derived:
+        logger.info("skipping %d quick-look/difference file(s) (*_white, *_diff)",
+                    len(derived))
+        paths = [p for p in paths if not _DERIVED_RE.search(p)]
     records = []
     for p in paths:
         try:

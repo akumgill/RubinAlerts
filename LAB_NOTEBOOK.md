@@ -241,6 +241,45 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   nuclear over 10 d. None of the screens catches "flat for > 30 d at the
   nucleus" (the long-baseline cut is > 150 d). COSMOS objects have 3 nights
   each; only AT 2026ameh is clearly rising. Keep/drop is Chris/Akum's call.
+- **Restage without the two AGN-like objects** (Akum: drop them).
+  `tabletop_night.py --exclude a,b` and `plan_options.py --exclude a,b`
+  (matches TNS name, ZTF oid or diaObjectId; spaces/case ignored; the
+  next-ranked rows fill `--top`). Result: 3 warm-ups + 12 Rubin SNe + 4 WDFS
+  legs, 6.32 h, no warnings. In: AT 2026ajis (ECDFS, r 23.0, 20.5 min, rising, SER
+  host 1.7", Ia margin 4.5) and AT 2026amdy (COSMOS, rank 4, 17 min).
+  **amdy is doubtful**: 0.05" from a PSF Tractor source, NED z 0.226 from
+  SDSS J095723.12+011818.1, flat over 3 nights; flagged, not dropped.
+  Options: slow 3x200 12 Rubin; fast/1x600/no warm-ups 14; rest 13. AT
+  2026amjw (ZTF) is first in the overflow and enters several option rows.
+- **Read the LLAMAS user's manual v1.1.0** (Furesz, 2026-03-08; Google Doc
+  1eHn43QGttmaBwVdgFrhRu3N4m3Muiy5p73dxZpJVmCQ). Not read before Dec 13 late;
+  the cookbook was. What it changed:
+  - Catalogue: the GUI loads a CSV `Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec
+    ("/yr),Rot. angle,Rot. mode`, copied to
+    `/home/llamas-admin/images/catalogs` (not LCO's web form), rotator EQU
+    (or OFF). Our TCS catalogue's -62.5 HRZ was the LDSS3 habit.
+    `obsfiles.llamas_gui_catalog` writes it; the request package now has
+    `ObsPlan/<stem>_llamas.csv`.
+  - "PM RA" in the GUI is seconds of TIME per year, no cos(dec): the manual's
+    EG 21 row (0.007248) is Gaia pmra* 39.7 mas/yr / cos(-68.6) / 15
+    exactly. PM Dec is arcsec/yr. Standards' Gaia DR3 PMs in
+    `ref/standard_proper_motions.csv`, positions carried back to 2000.0.
+    LTT1020 moves 0.39"/yr (16" off the LDSS3 list position by 2026); the
+    manual: without PM "it's unlikely we center correctly".
+  - FITS: no EXPTIME in the primary (REXPTIME/SEXPTIME/DEXPTIME), DATE-OBS
+    date only + UTC, RA-TARG/DEC-TARG, PRODCATG SCI.R-*/CAL.R-*, plus
+    `*_mef_white.fits` / `*_diff.fits` quick-look files. `record_from_header`
+    read none of that (would have counted 0-s exposures and the quick-look
+    copies as observations); fixed, `test_fits_adapter_reads_llamas_header_dialect`.
+  - ADC compensates only down to 35 deg elevation (airmass ~1.74); our
+    standards' top bin is 1.5-2.0. GUI readout estimate 67 s (we charge 60).
+    Neither changed yet.
+  - Night checklist rewritten from the manual: PI_COI/OBSERVER/OBS_PROG/
+    OBS_PID, calibrations 15:00 to sunset-30 min with darks at the science
+    length, Apply calibration, sky-flat procedure, centre once on a
+    standard, difference images for faint targets, ObsLog export, data via
+    box.com.
+  548 tests pass.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -81,6 +81,33 @@ def _is_warmup(row) -> bool:
     return "warmup" in str(row.get("keywords") or "").replace("-", "").lower()
 
 
+def _name_key(v) -> str:
+    return str(v).replace(" ", "").upper()
+
+
+def drop_excluded(df, names):
+    """Rows of ``df`` minus those named in ``names`` (TNS name with or without
+    the space, ZTF id, Rubin diaObjectId or object_id): targets vetted out by
+    eye. Returns (kept, matched names)."""
+    want = {_name_key(n) for n in names if str(n).strip()}
+    if not want:
+        return df, set()
+
+    def hit(row):
+        for col in ("tns_name", "ztf_oid", "diaObjectId", "object_id"):
+            v = row.get(col)
+            if v is None or (isinstance(v, float) and v != v):
+                continue
+            if isinstance(v, float):
+                v = str(int(v))
+            if _name_key(v) in want:
+                return _name_key(v)
+        return None
+
+    keys = df.apply(hit, axis=1)
+    return df[keys.isna()], set(keys.dropna())
+
+
 def usable_minutes(ra: float, dec: float, date: str, config) -> float:
     """Minutes between twilights that the planner itself would accept for
     this position: airmass <= config.max_airmass and clear of the moon. The
@@ -130,9 +157,19 @@ def pick_rows(df, top: int, min_ztf: int = 0, usable=None):
 
 
 def build_items(night_dir: str, target_date: str, top: int, config,
-                min_ztf: int = 0, warmups: bool = True) -> list:
+                min_ztf: int = 0, warmups: bool = True,
+                exclude=()) -> list:
     import pandas as pd
-    df = pd.read_csv(os.path.join(night_dir, "candidates.csv"))
+    df = pd.read_csv(os.path.join(night_dir, "candidates.csv"),
+                     dtype={"diaObjectId": str, "object_id": str})
+    df, dropped = drop_excluded(df, exclude)
+    missing = {_name_key(n) for n in exclude if str(n).strip()} - dropped
+    if dropped:
+        logger.info("excluded %d vetted-out target(s): %s", len(dropped),
+                    ", ".join(sorted(dropped)))
+    if missing:
+        logger.warning("--exclude names not in candidates.csv: %s",
+                       ", ".join(sorted(missing)))
     run_night = os.path.basename(night_dir.rstrip("/")).replace("ut", "")
     run_d = _date(int(run_night[:4]), int(run_night[4:6]), int(run_night[6:8]))
     shift = (_date.fromisoformat(target_date) - run_d).days
@@ -223,12 +260,16 @@ def main(argv=None) -> int:
                     help="reserve (P0) this many ZTF-only objects (a hedge)")
     ap.add_argument("--no-warmups", action="store_true",
                     help="leave out the warm-up rows of candidates.csv")
+    ap.add_argument("--exclude", default="",
+                    help="comma-separated names to leave out (vetted out by "
+                         "eye); the next-ranked rows fill the --top count")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     from orchestrator.config import LLAMAS_CONFIG
     items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG,
-                        min_ztf=args.min_ztf, warmups=not args.no_warmups)
+                        min_ztf=args.min_ztf, warmups=not args.no_warmups,
+                        exclude=[n for n in args.exclude.split(",") if n.strip()])
     res = post(args.api, args.key, "/v1/targets", items)
     ok = sum(1 for x in res if x.get("status") == "ok")
     for x in res:

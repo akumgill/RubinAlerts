@@ -326,3 +326,30 @@ def test_preview_exp_min_is_shutter_time_not_the_charged_slot(client):
         (row,) = [t for t in plan_to_night(p)["targets"]
                   if t["name"] == "shutter-a"]
         assert (row["n_exp"], row["exp_sec"]) == (3, 200.0)
+
+
+def test_llamas_gui_catalog_format_and_proper_motion():
+    """The LLAMAS GUI's CSV ("Operating LLAMAS" v1.1.0): header, EQU rotator,
+    one line per star, and its PM RA in seconds of time per year. EG 21 is
+    the manual's own example: Gaia pmra* 39.7 mas/yr at dec -68.6 must come
+    out as 0.007248, and pmdec -103.2 mas/yr as -0.1032 "/yr."""
+    from orchestrator.obsfiles import llamas_gui_catalog, LLAMAS_GUI_HEADER
+    pms = {"EG21": (47.62917, -68.60094, 2000.0, 0.039668, -0.103237),
+           "LTT1020": (28.7110175, -27.4776256, 2016.0, 0.3110, -0.2321)}
+    rows = [{"name": "AT 2026akwc", "ra": 61.6962, "dec": -47.7446},
+            {"name": "EG21@am1.0-1.2", "ra": 47.62917, "dec": -68.60094},
+            {"name": "EG21@am1.5-2.0", "ra": 47.62917, "dec": -68.60094}]
+    out = llamas_gui_catalog(rows, pms).strip().splitlines()
+    assert out[0] == LLAMAS_GUI_HEADER
+    sci = out[1].split(",")
+    assert sci[0] == "AT2026akwc" and sci[3:] == ["2000", "0.000000", "0.000000",
+                                                  "0.0", "EQU"]
+    eg = out[2].split(",")
+    assert eg[0] == "EG21" and abs(float(eg[4]) - 0.007248) < 2e-6
+    assert abs(float(eg[5]) + 0.103237) < 1e-6
+    assert sum(1 for l in out if l.startswith("EG21,")) == 1   # legs listed once
+    # LTT1020 is appended (a planner standard), carried back 16 yr to 2000.0:
+    # 0.311"/yr * 16 / cos(-27.48) = 5.6" = 0.37 s of RA: Gaia 01:54:50.64 -> 50.27
+    ltt = [l for l in out if l.startswith("LTT1020,")][0].split(",")
+    assert ltt[1] == "01:54:50.27" and ltt[2].startswith("-27:28:35.7")
+    assert llamas_gui_catalog(rows, pms, extra_standards=False).count("LTT1020") == 0

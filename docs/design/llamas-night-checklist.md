@@ -4,99 +4,158 @@ Written for run 2S11J45F, Baade/LLAMAS, night of 2026-12-15/16,
 23:37-09:38 UT = 20:37-06:38 CLST. We drive LLAMAS ourselves over VPN +
 screen sharing; the telescope operator (TO) is on Zoom.
 
-Source: the LCO LLAMAS page and LLAMAS Observing Cookbook on the Carnegie
-Confluence (read 2026-12-13):
-- https://carnegiescience.atlassian.net/wiki/spaces/lcodocs/pages/2416738531/LLAMAS
-- https://carnegiescience.atlassian.net/wiki/spaces/lcodocs/pages/2585821237/LLAMAS+Observing+Cookbook
+Sources (read 2026-12-13):
+- "Operating LLAMAS" user's manual v1.1.0 (G. Furesz, 2026-03-08), Google Doc
+  1eHn43QGttmaBwVdgFrhRu3N4m3Muiy5p73dxZpJVmCQ. The main source below.
+- LCO Confluence: LLAMAS page and LLAMAS Observing Cookbook
+  (carnegiescience.atlassian.net/wiki/spaces/lcodocs/pages/2416738531 and
+  .../2585821237).
 
-Not read: the LLAMAS User Manual (Google Doc), "Catalog preparation", the
-external ETC. Items marked **ASK** are open questions for LCO
-(maginst@lco.cl, llamas@lco.cl).
+Not read: the manual's companion docs ("Connecting, Starting up", "LLAMAS
+Instrument Description", "Emergency shutdown", data distribution). Items
+marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
 
 ## Numbers to keep in mind
 
 | | |
 |---|---|
-| Readout SLOW | 60 s, read noise 2.6 e-. Science mode. |
-| Readout FAST | 10 s, read noise 12 e-. Centering and quick looks only. |
+| Readout SLOW | ~1 min (GUI estimate 67 s), read noise < 3 e- (2.6). Science mode. |
+| Readout FAST | ~10 s, read noise ~12 e-. Centering and quick looks only. |
 | Saturation | 65k ADU; gain 1.05 e-/ADU |
-| ADC limit | airmass 2.0 |
-| Elevation limit | +30 deg (specs table) / +32 deg (observing cycle) |
-| IFU field | 34.5" x 34.5" (full), spaxel 0.75" |
-| Dither | "unavailable" since 2026-05-02: observe in Single mode |
+| Operating limit | airmass 2.0 (+30 deg elevation) |
+| ADC | compensates down to 35 deg elevation (airmass ~1.74) |
+| ALS (bay levelling) | yellow below ~32-33 deg elevation; OK to finish an exposure, don't start one there |
+| IFU field | 34" x 34" (full), spaxel 0.75"; white-light images use 0.5" pixels |
+| Dither | in the manual (Mar 2026); LCO page says "unavailable" since 2026-05-02. Plan assumes Single mode. **ASK** |
+| Hand-paddle offset | <= 60" per move |
+| Disk | ~200 MB per raw frame; calibrations ~12 GB; need >= 25 GB at the start |
+| GUI cost of one 120-s frame | 2:42 setup + 120 s + 67 s readout = 5:49 (single field, slow) |
 | Plan overhead per visit | 7 min acquisition + 2 x 60 s extra readouts = 9 min (3 sub-exposures) |
 
 ## Afternoon (Chile time)
 
 - [ ] VPN up (LCO IPSec/FortiClient), screen sharing to the Baade
-      workstation, VNC to `llamas1`. Zoom with the TO.
+      workstation, VNC to `llamas1`. Zoom with the TO. Workspace
+      "1: LLAMAS CTRL GUI"; raw ds9 (DS9_LLAMAS) left, quick-look ds9
+      (DS9_LLAMAS_we) right, Edit/Region + Region/Shape/Projection set in
+      DS9_LLAMAS (needed for sky flats).
+- [ ] GUI in **Observing** mode. If it is in Engineering mode, click Logout
+      (health monitoring is off in Engineering mode).
+- [ ] Status lights: hover each. CCD yellow can be fine (one CCD warm); CCD
+      red = no data, call support. TCS red in daytime is fine.
+- [ ] Setup tab, FITS header editor: **PI_COI**, **OBSERVER**, **OBS_PROG**,
+      **OBS_PID** (the LCO program string from the email). The GUI will not
+      take data until these are filled.
+- [ ] Setup tab: IFU mask Open (full field), IFU optics **ADC**, ADC tracking
+      on, Auto display on.
+- [ ] Disk on llamas1 >= 25 GB (Setup tab, Systems). Write to the local disk
+      (default); network disk only in a pinch.
 - [ ] Data-transfer credentials arrive by email at noon (to the PI; ask Chris
       to forward). Never put them in the repo.
-- [ ] Disk on llamas1 has > 25 GB free.
-- [ ] Copy the night's catalogue to `/home/llamas-admin/images/catalogs` on
-      llamas1 and load it in the GUI's Catalog tab. **ASK**: column format
-      ("Catalog preparation" not read). Ours is 16 fields, epoch 2000.0,
-      whitespace-free names (`orchestrator/obsfiles.py`).
-- [ ] Header keywords set: PI, OBSERVER, OBS_PROG, OBS_PID. Mode = "Observing".
-- [ ] Afternoon calibrations, telescope at zenith, ADC not used: Calibrate
-      tab, load `std_llamas_cal_sequence.csv`, Select all, Execute selected
-      (flats, arcs, bias, darks). Re-run any that fail.
-- [ ] Sky flats about 15 min before sunset. Normally coordinated by the
-      support astronomer; **ASK** the TO who does it tonight. Mirror covers
-      open, tertiary at the LLAMAS port, ADC on if used for science. Type
-      SKYFLAT, FAST readout, 1 s to start, peak 30k-60k ADU (aim 50k). Blue
-      first; the cookbook then lists SLOW readout for blue, green, red.
+- [ ] Catalogue: copy `ObsPlan/Stubbs_Magellan_1215_llamas.csv` from the
+      request package to `/home/llamas-admin/images/catalogs` on llamas1
+      (scp or a cloud drive; do NOT upload through LCO's web form). Load it
+      in the Catalog tab and check every line parses. Format:
+      `Object,RA,Dec,Epoch,PM RA,PM Dec,Rot. angle,Rot. mode`, rotator
+      **EQU**. Standards carry Gaia proper motions (PM RA in seconds of time
+      per year, as the GUI's own example uses).
+- [ ] Afternoon calibrations: **not before 15:00 local, finished >= 30 min
+      before sunset**; check in with LCO staff first. Calibrate tab, Load
+      configuration file, `std_llamas_cal_sequence.csv` from
+      `~/images/cal_config_files/`. Set the **dark exposure time to the
+      science frame length** (200 s for 3 x 200 s), then **Save As** a new
+      name (never overwrite the standard script). Select all, Execute
+      selected. Check every frame ran and looks right; re-run failures.
+- [ ] After the calibrations: **Apply calibration** (Calibrate tab) so the
+      night's quick-look extractions use today's bias/flats.
+- [ ] Sky flats, the last ~15 min before sunset (be ready ~20 min before).
+      No support astronomer tonight: **ASK** the TO who coordinates. Telescope
+      at zenith, not tracking, azimuth away from the sun; ask the TO to
+      confirm the tertiary points to LLAMAS. Use the ADC (as for science).
+      Add two SKYFLAT lines: FAST x1 (test) and SLOW x2-3. Order BLUE
+      (extensions 3, 6, 9...), then GREEN (2, 5, 8...), then RED (1, 4, 7...).
+      Draw the ds9 projection halfway down the detector at an angle along
+      constant wavelength; aim peaks ~40-50k ADU (30k-60k). Test once in FAST
+      for blue only, then scale; the sky fades during each 1-min readout.
 
 ## Each target
 
-1. In the GUI, right-click the target, "Airmass plot": above the limit now and
-   for the whole exposure (keep airmass < 2.0 for the ADC).
+1. Catalog tab: right-click the target, "Airmass plot": above the limit now
+   and for the whole exposure (keep airmass < 1.74 if you can, for the ADC).
 2. "Send to TCS" > "Both to Observe and TCS". The telescope does not move until
-   the TO approves.
-3. TO puts GCAM2 in the beam. Find the target in the orange LLAMAS box using
-   the finder chart (package `finders/`). For r 21-22.5 targets the SN is
-   often invisible on the guider: centre on the host or offset from a nearby
-   star, and ask the TO for the offset.
-4. TO sets guiding and focus ("a couple of minutes").
-5. TCS and ADC lights GREEN. **Never take science exposures if the TCS light is
-   not green.** ADC tracking on for science.
-6. SLOW readout, Single mode, the sub-exposures from the timeline (e.g.
-   3 x 600 s). Check the first frame's peak counts on bright targets (warm-ups,
-   standards): saturation is 65k ADU.
-7. Log it. If acquisition runs long, drop from the bottom of the plan or use
-   the backup list rather than shortening every exposure.
+   the TO approves. ("To Observe Only" just loads the target into the Observe
+   tab.) Check the Observe tab's current target matches before exposing; it
+   goes into the header.
+3. TO puts GCAM2 in the beam and sets up guiding and focus ("a couple of
+   minutes").
+4. **Centre once, at the start of the night**, on the first standard or a
+   bright warm-up: one short FAST exposure, ObsLog tab, right-click, Quick
+   extract (~1 min), find the star on the white-light image (WCS is on it;
+   N/E orientation changes with EQU mode, check the navigation panel), then
+   offset with the hand paddle (tell the TO first). The manual: pointing is
+   very good, so after this blind pointing usually suffices.
+5. Faint targets (r 21-22.5): the SN may not show in one quick look. Take the
+   difference of two white-light images with a small offset between them
+   (select two lines in ObsLog with CTRL+click, right-click) to see faint
+   sources; compare with the finder chart (`Finders/`).
+6. TCS and ADC lights GREEN (TCS green = guiding). **Never take science with
+   the TCS light not green.**
+7. Observe tab: Single, **SLOW**, the sub-exposures from the timeline (e.g.
+   3 x 200 s), Start, confirm. On bright targets (warm-ups, standards) check
+   the first frame's peak: saturation is 65k ADU.
+8. ObsLog tab: Load observation log (it does not refresh by itself), add a
+   comment (<= 45 characters) and **Save to FITS**.
+9. If acquisition runs long, drop from the bottom of the plan or use the
+   backup list rather than shortening every exposure.
 
 Standards: the WDFS legs are in the timeline at fixed airmass bins
-(1.0-1.2, 1.2-1.5, 1.5-2.0). They are mandatory; take them even if a science
-target runs late.
+(1.0-1.2, 1.5-2.0). They are mandatory; take them even if a science target
+runs late. Above airmass ~1.74 the ADC no longer fully compensates.
+
+Pause/Stop: "Pause expo" closes the shutter; Resume completes the requested
+time; Stop reads out (headers then carry REXPTIME requested, SEXPTIME shutter,
+DEXPTIME dark time).
 
 ## Never
 
 - Science with the TCS light not green.
-- Any exposure with the CCD light RED (detectors warm): stop and call support.
-- Shut down LLAMAS. Emergency shutdown only with the TO and SA.
-- Dither or nod-and-shuffle without talking to the TO first (guide-star
-  choice changes); dither is unavailable anyway.
+- Any exposure with the CCD light RED: stop and call support.
+- Shut down LLAMAS, not even at the end of the night. Emergency shutdown only
+  with the TO (and SA).
+- Start dithers or nod-and-shuffle without talking to the TO (guide stars).
+
+If the GUI warns of an **impending shutdown**: tell the TO at once, Pause and
+Stop the current exposure so it is saved, abort any calibration sequence. The
+GUI shuts the affected benches down within 3 min if it cannot recover; the
+rest of the IFU may still be usable.
 
 ## End of night
 
-- [ ] ObsLog tab: "Export to CSV..." (not automatic).
-- [ ] Copy data: `rsync` from
-      `baade.observer@baade-obs.lco.cl:/DATA_BAADE/LLAMAS/utYYYYMMDD_DD`
-      with the day's credentials (frames for the night of Dec 15 are under
-      ut20261216).
-- [ ] Fill the target ledger so tomorrow's ranking knows what was observed:
+- [ ] ObsLog tab: Load observation log, then **Export to CSV...** into the
+      night's data directory (not automatic; only files in that directory get
+      distributed).
+- [ ] Save the observer Notes (ObsLog tab, lower half) into the same
+      directory.
+- [ ] Data: local `/home/llamas-admin/images/20261215_16/` (noon-to-noon
+      directory), copied to `/DATA_BAADE/LLAMAS/ut20261215_16/` within 12 h;
+      MIT distributes via box.com within a few days. To copy it ourselves:
+      `rsync` from `baade.observer@baade-obs.lco.cl` with the day's
+      credentials. Each frame has a `*_mef_white.fits` quick-look copy.
+- [ ] Fill the target ledger so tomorrow's ranking knows what was observed
+      (reads the LLAMAS headers: SEXPTIME, MJD-OBS, RA-TARG, PRODCATG;
+      skips `*_white`/`*_diff` files):
 
 ```bash
 python -m orchestrator record-night --date 2026-12-15 \
-    --observations <FITS dir or ObsLog export> \
+    --observations <dir of *_mef.fits> \
     --candidates nights/dec15_replay/ut20261215/candidates.csv
 ```
 
 ## Open questions for LCO
 
-- Catalogue column format and naming rules ("Catalog preparation").
-- Who takes sky flats on a night with no support astronomer.
-- Is dither really unavailable (May notice) given the cookbook describes it.
-- Guide-star requirements and blind-offset procedure for r ~ 22 targets.
-- Maximum single exposure and binning options (not stated).
+- Is dither available? The manual (Mar 2026) describes it; the LLAMAS page
+  says "unavailable" since May 2.
+- Who coordinates sky flats with no support astronomer on the night?
+- Guide-star requirements for faint targets (manual: discuss with the TO).
+- Does the GUI's catalogue parser accept RA/Dec with 2-decimal seconds (its
+  example uses 1)? Check by loading the file in the afternoon.

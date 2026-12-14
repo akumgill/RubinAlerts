@@ -1,0 +1,13 @@
+# Gaia DR3 positions (epoch J2016.0) and proper motions for the standards we
+# put in a LLAMAS GUI catalogue. Queried 2026-12-13 (gaiadr3.gaia_source,
+# brightest source in a small cone). pmra is Gaia's pmra* (includes cos dec),
+# both in arcsec/yr. The LLAMAS manual ("Operating LLAMAS" v1.1.0, Catalogs):
+# "Make sure standard stars have proper motion values"; without them "it's
+# unlikely we center correctly". LTT1020 moves 0.39"/yr and the LDSS3
+# standards list position is 16" from Gaia's.
+name,ra_deg,dec_deg,epoch,pmra_arcsec_yr,pmdec_arcsec_yr,gaia_dr3_source_id,G
+WDFS0238-36,39.6040395,-36.0397839,2016.0,0.0580,0.0137,4953936951336477440,18.24
+WDFS0956-38,149.2375357,-38.6917415,2016.0,-0.0083,-0.0461,5421579652019276160,18.00
+CD-34d241,10.4454102,-33.6524253,2016.0,-0.0170,-0.0188,5006170763042068480,11.10
+LTT1020,28.7110175,-27.4776256,2016.0,0.3110,-0.2321,5024640977840398848,11.34
+HILT600,101.3057141,2.1374110,2016.0,-0.0011,-0.0003,3126052883671520896,10.42

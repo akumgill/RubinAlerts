@@ -51,11 +51,11 @@ class Option:
     min_ztf: int = 0
 
 
-def queue_rows(night_dir, date, top, standards, bins, opt, config):
+def queue_rows(night_dir, date, top, standards, bins, opt, config, exclude=()):
     tt = _load("tabletop_night")
     es = _load("enqueue_standards")
     items = tt.build_items(night_dir, date, top, config, min_ztf=opt.min_ztf,
-                           warmups=opt.warmups > 0)
+                           warmups=opt.warmups > 0, exclude=exclude)
     wu = [i for i in items if i["notes"].startswith("warm-up")][:opt.warmups]
     items = wu + [i for i in items if not i["notes"].startswith("warm-up")]
     if standards:
@@ -91,7 +91,7 @@ def materialize(items, path):
             })
 
 
-def run_option(night_dir, date, top, standards, bins, opt):
+def run_option(night_dir, date, top, standards, bins, opt, exclude=()):
     from orchestrator.config import LLAMASConfig
     from orchestrator.run_nightly import run_nightly
     from api.scheduler_bridge import night_length_for, _moon_phase_for
@@ -99,7 +99,7 @@ def run_option(night_dir, date, top, standards, bins, opt):
                        readout_seconds=opt.readout_seconds)
     if not opt.mid_standard:
         cfg.standard_interleave_hours = 0.0
-    items = queue_rows(night_dir, date, top, standards, bins, opt, cfg)
+    items = queue_rows(night_dir, date, top, standards, bins, opt, cfg, exclude)
     kind = {}
     for it in items:
         n = it["notes"]
@@ -159,6 +159,8 @@ def main(argv=None) -> int:
     ap.add_argument("--standards", default="WDFS0238-36,WDFS0956-38")
     ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
     ap.add_argument("--out", default=None, help="write a Markdown table here")
+    ap.add_argument("--exclude", default="",
+                    help="comma-separated names to leave out (as tabletop_night)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)
 
@@ -170,7 +172,9 @@ def main(argv=None) -> int:
     detail = []
     for i, opt in enumerate(DEFAULT_OPTIONS):
         rows, mids, _ = run_option(args.night_dir, args.date, args.top,
-                                   args.standards, args.bins, opt)
+                                   args.standards, args.bins, opt,
+                                   exclude=[n for n in args.exclude.split(",")
+                                            if n.strip()])
         sci = [r for r in rows if r[1] in ("science", "ztf")]
         n_r = sum(1 for r in sci if survey.get(r[0]) == "Rubin")
         n_wu = sum(1 for r in rows if r[1] == "warmup")

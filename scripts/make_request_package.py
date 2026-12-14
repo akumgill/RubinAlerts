@@ -9,6 +9,8 @@ This assembles that folder from a night's plan:
         <INSTRUMENT>_<YYYYMMDD>_<PI>.pdf     the compiled template
         <INSTRUMENT>_<YYYYMMDD>_<PI>.tex     its source, for hand edits
         ObsPlan/<PI>_Magellan_<MMDD>_catalog     Magellan TCS catalogue
+        ObsPlan/<PI>_Magellan_<MMDD>_llamas.csv  LLAMAS GUI catalogue (LLAMAS
+                                                 only; copy to llamas1)
         ObsPlan/<PI>_Magellan_<MMDD>_timeline    the observer's night table
         Finders/<name>.png                       one chart per catalogue target
 
@@ -224,6 +226,15 @@ def main(argv=None) -> int:
         f.write(tcs_catalog(rows))
     with open(os.path.join(obsplan, f"{stem}_timeline"), "w") as f:
         f.write(night_plan(rows))
+    if inst.upper() == "LLAMAS":
+        # The LLAMAS GUI loads its own CSV from llamas1, not LCO's upload
+        # ("Operating LLAMAS" v1.1.0, Catalogs); standards get Gaia proper
+        # motions and the planner's bright standards are appended.
+        from orchestrator.obsfiles import llamas_gui_catalog, load_proper_motions
+        pm_path = os.path.join(_REPO, "ref", "standard_proper_motions.csv")
+        pms = load_proper_motions(pm_path) if os.path.exists(pm_path) else {}
+        with open(os.path.join(obsplan, f"{stem}_llamas.csv"), "w") as f:
+            f.write(llamas_gui_catalog(rows, pms))
     made, missing = _write_finders(rows, finders, skip=args.no_finders)
     if missing:
         with open(os.path.join(finders, "README.txt"), "w") as f:

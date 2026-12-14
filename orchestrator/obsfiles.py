@@ -124,6 +124,77 @@ def tcs_catalog(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+LLAMAS_GUI_HEADER = ('Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec ("/yr),'
+                     'Rot. angle,Rot. mode')
+LLAMAS_GUI_ROTATOR_MODE = "EQU"   # the manual's preferred mode (EQU or OFF)
+
+
+def load_proper_motions(path: str) -> dict:
+    """{name: (ra_deg, dec_deg, epoch, pmra*_arcsec_yr, pmdec_arcsec_yr)}
+    from ref/standard_proper_motions.csv (Gaia DR3; pmra includes cos dec)."""
+    import csv
+    out = {}
+    with open(path) as f:
+        for r in csv.DictReader(line for line in f if not line.startswith("#")):
+            out[r["name"]] = (float(r["ra_deg"]), float(r["dec_deg"]),
+                              float(r["epoch"]), float(r["pmra_arcsec_yr"]),
+                              float(r["pmdec_arcsec_yr"]))
+    return out
+
+
+def _gui_pm_fields(ra, dec, epoch, pmra, pmdec, to_epoch=2000.0):
+    """Position at ``to_epoch`` plus the GUI's proper-motion fields.
+
+    The GUI's "PM RA" column is seconds of TIME per year with no cos(dec)
+    factor, whatever its header says: the manual's example line for EG 21
+    (0.007248) equals Gaia's pmra* = 39.7 mas/yr / cos(-68.6) / 15 exactly.
+    "PM Dec" is arcsec/yr. Positions are carried back to 2000.0 so the
+    Epoch column means the same thing whether the GUI reads it as the
+    coordinate epoch or the equinox."""
+    cosd = math.cos(math.radians(dec))
+    dt = to_epoch - epoch
+    ra0 = ra + pmra * dt / 3600.0 / cosd
+    dec0 = dec + pmdec * dt / 3600.0
+    return ra0, dec0, pmra / cosd / 15.0, pmdec
+
+
+def llamas_gui_catalog(rows: list[dict], proper_motions: dict | None = None,
+                       extra_standards: bool = True) -> str:
+    """Catalogue for the LLAMAS GUI's Catalog tab ("Operating LLAMAS" v1.1.0):
+    CSV ``Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec ("/yr),Rot. angle,Rot. mode``,
+    copied to /home/llamas-admin/images/catalogs on llamas1 (not uploaded to
+    LCO). Rotator mode EQU, angle 0. Names as in the TCS catalogue; one line
+    per star. A name found in ``proper_motions`` gets its Gaia position
+    (carried to 2000.0) and proper motion; everything else PM 0. With
+    ``extra_standards`` the other stars in ``proper_motions`` (the planner's
+    bright standards, held in the plan but not in the site's timeline) are
+    appended so the observer can point at them."""
+    pms = proper_motions or {}
+    lines, seen = [LLAMAS_GUI_HEADER], set()
+
+    def add(name, ra, dec, pm=None):
+        if pm:
+            ra, dec, pmra_s, pmdec = _gui_pm_fields(*pm)
+        else:
+            pmra_s = pmdec = 0.0
+        lines.append(",".join((name, ra_hms(ra), dec_dms(dec), "2000",
+                               f"{pmra_s:.6f}", f"{pmdec:.6f}", "0.0",
+                               LLAMAS_GUI_ROTATOR_MODE)))
+
+    for r in rows:
+        name = catalog_name(r["name"])
+        if name in seen:
+            continue
+        seen.add(name)
+        add(name, float(r["ra"]), float(r["dec"]), pms.get(name))
+    if extra_standards:
+        for name, pm in pms.items():
+            if name not in seen:
+                seen.add(name)
+                add(name, pm[0], pm[1], pm)
+    return "\n".join(lines) + "\n"
+
+
 def plan_sheet(rows: list[dict], date: str, instrument: str = "LLAMAS") -> str:
     """Observer plan sheet — the LDSS_ObsPlan_Generator column convention."""
     lines = []

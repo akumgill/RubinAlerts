@@ -118,6 +118,54 @@ def llamas_catalog_csv(dash: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# the planner's bright standards, in time order with the visits
+# ---------------------------------------------------------------------------
+STD_SPEC = "1x60s"   # as orchestrator/output.py writes them into the catalogues
+
+
+def _night_min(hhmm) -> int:
+    """Minutes after 12:00 UT, so a night's times sort in order across 00 UT."""
+    try:
+        h, m = (int(x) for x in str(hhmm).split(":")[:2])
+    except (TypeError, ValueError):
+        return 0
+    return (h * 60 + m + 720) % 1440
+
+
+def _std_when(s: dict) -> str:
+    if s.get("role") == "start":
+        return "evening twilight"
+    if s.get("role") == "end":
+        return "morning twilight"
+    return s.get("utc") or "mid-night"
+
+
+def plan_rows(plan: dict) -> list:
+    """The night in order: ("std", standard) and ("visit", seq, timeline entry).
+
+    The planner's bright flux standards hold telescope time but are not
+    timeline rows: the start one goes first, a mid-night one before the first
+    visit that starts after it, the end one last. With nothing scheduled the
+    standards are left out too."""
+    tl = plan.get("timeline", []) or []
+    stds = (plan.get("standards", []) or []) if tl else []
+    mids = sorted((s for s in stds if s.get("role") == "mid"),
+                  key=lambda s: _night_min(s.get("utc")) if s.get("utc") else 1440)
+    rows = [("std", s) for s in stds if s.get("role") == "start"]
+    k = 0
+    for i, e in enumerate(tl, 1):
+        start = str(e.get("utc") or "").split("-")[0]
+        while (start and k < len(mids) and mids[k].get("utc")
+               and _night_min(mids[k]["utc"]) < _night_min(start)):
+            rows.append(("std", mids[k]))
+            k += 1
+        rows.append(("visit", i, e))
+    rows += [("std", s) for s in mids[k:]]
+    rows += [("std", s) for s in stds if s.get("role") == "end"]
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # 2. observing sheet — CSV for the human
 # ---------------------------------------------------------------------------
 def observing_csv(dash: dict) -> str:
@@ -131,7 +179,16 @@ def observing_csv(dash: dict) -> str:
     w.writerow(["seq", "nominal_utc", "target", "program", "tier",
                 "observable_start", "observable_end", "best_utc", "min_airmass",
                 "when", "ra_deg", "dec_deg", "mag", "exp_min", "exp_spec", "note"])
-    for i, e in enumerate(plan.get("timeline", []), 1):
+    for row in plan_rows(plan):
+        if row[0] == "std":
+            s = row[1]
+            w.writerow(["", _std_when(s), s.get("name", ""), "", "STD",
+                        "", "", s.get("utc") or "", s.get("airmass") or "",
+                        "bright flux standard (planner)", s.get("ra", ""),
+                        s.get("dec", ""), s.get("vmag", ""), 1, STD_SPEC,
+                        "V magnitude; calibration, not a queue target"])
+            continue
+        _, i, e = row
         t = win.get(e.get("target", ""), {})
         w.writerow([i, e.get("utc", ""), e.get("target", ""), e.get("program", ""),
                     e.get("tier", ""), t.get("obs_start", ""), t.get("obs_end", ""),
@@ -157,7 +214,10 @@ def observing_text(dash: dict) -> str:
         + (f" ({plan['twilight_start_local']}-{plan['twilight_end_local']} "
            f"Chile {plan.get('tz_offset','')})"
            if plan.get('twilight_start_local') else ""),
-        f"{plan.get('n_scheduled',0)} targets, "
+        f"{plan.get('n_scheduled',0)} targets"
+        + (f" + {len(plan.get('standards') or [])} bright standards"
+           if plan.get("timeline") and plan.get("standards") else "")
+        + ", "
         f"{plan.get('scheduled_science_hours','?')} h science.  "
         "Priority order + observable window — reorder freely; do the 'sets' "
         "targets first. 'Nominal' UTC is a suggested pace only.",
@@ -166,7 +226,20 @@ def observing_text(dash: dict) -> str:
         f"{'r':>5} {'Exp':>6}  When / note",
         "-" * 100,
     ]
-    for i, e in enumerate(plan.get("timeline", []), 1):
+    for row in plan_rows(plan):
+        if row[0] == "std":
+            s = row[1]
+            best = (f"{s['utc']} airmass {s['airmass']}" if s.get("utc")
+                    else (f"airmass {s['airmass']}" if s.get("airmass") else "—"))
+            vmag = "" if s.get("vmag") is None else f"V{float(s['vmag']):.1f}"
+            out.append(
+                f"{'-':<3} {str(s.get('name','')):<14} {'STD':<4} {'—':<15} "
+                f"{best:<14} {vmag:>5} {'1m':>6}  "
+                f"{'nominal ~' if s.get('role') == 'mid' and s.get('utc') else ''}"
+                f"{_std_when(s)}  "
+                f"{STD_SPEC} · bright flux standard (planner)")
+            continue
+        _, i, e = row
         t = win.get(e.get("target", ""), {})
         obs = (f"{t.get('obs_start')}-{t.get('obs_end')}"
                if t.get("obs_start") and t.get("obs_end") else "—")

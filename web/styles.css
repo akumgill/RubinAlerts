@@ -150,6 +150,9 @@ td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;}
 tbody tr.hot{background:var(--hair2);} tbody tr.hide{display:none;}
 tbody tr.tierbreak td{border-top:2px solid var(--hair);}
 tbody tr.mine td{background:color-mix(in srgb, var(--copper) 7%, transparent);}
+/* planner bright standards in the plan table: calibration, not queue targets */
+tbody tr.stdrow td{background:color-mix(in srgb, var(--faint) 8%, transparent);}
+.stdtag{color:var(--faint);font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;}
 .dot{width:.6rem;height:.6rem;border-radius:50%;display:inline-block;margin-right:.4rem;vertical-align:middle;}
 .chip{display:inline-block;font-size:.7rem;font-weight:700;font-family:var(--mono);padding:.08em .45em;border-radius:3px;color:#fff;}
 .st{display:inline-flex;align-items:center;gap:.3rem;font-size:.74rem;font-weight:600;}

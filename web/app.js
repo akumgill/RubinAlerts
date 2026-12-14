@@ -760,7 +760,7 @@ function renderPlan() {
   // Join each scheduled row to its target record for the observability window.
   const byName = {};
   (DATA.targets || []).forEach((t) => (byName[t.name] = t));
-  $("planbody").innerHTML = DATA.plan.timeline.map((e, i) => {
+  const visitRow = (e, i) => {
     const t = byName[e.target] || {};
     const win = (t.obs_start && t.obs_end) ? `${esc(t.obs_start)}–${esc(t.obs_end)}` : "—";
     const best = t.obs_best
@@ -774,8 +774,49 @@ function renderPlan() {
       <td class="num">${e.mag == null ? "—" : esc(e.mag)}</td>
       <td class="num">${e.exp_min == null ? "—" : Math.round(e.exp_min) + "m"}</td>
       <td>${windowFlag(t.window_flag, t.window_note)}</td></tr>`;
-  }).join("") ||
+  };
+  const tl = DATA.plan.timeline || [];
+  // The planner's bright flux standards (start, mid-night, end) hold
+  // telescope time but are not queue targets, so they come from
+  // plan.standards, not the timeline. Start and end float in twilight; a
+  // mid-night one goes before the first visit that starts after it.
+  const stds = tl.length ? (DATA.plan.standards || []) : [];
+  const mids = stds.filter((s) => s.role === "mid")
+    .sort((a, b) => nightMin(a.utc) - nightMin(b.utc));
+  const rows = stds.filter((s) => s.role === "start").map(stdRow);
+  let k = 0;
+  tl.forEach((e, i) => {
+    const start = String(e.utc || "").split("-")[0];
+    while (start && k < mids.length && mids[k].utc && nightMin(mids[k].utc) < nightMin(start)) {
+      rows.push(stdRow(mids[k++]));
+    }
+    rows.push(visitRow(e, i));
+  });
+  rows.push(...mids.slice(k).map(stdRow), ...stds.filter((s) => s.role === "end").map(stdRow));
+  $("planbody").innerHTML = rows.join("") ||
     `<tr><td colspan="9" style="color:var(--faint)">nothing scheduled for this instrument yet</td></tr>`;
+}
+
+// Minutes after 12:00 UT, so a night's times sort in order across midnight.
+function nightMin(hhmm) {
+  const [h, m] = String(hhmm || "12:00").split(":").map(Number);
+  return (h * 60 + m + 720) % 1440;
+}
+
+// One plan-table row for a planner bright standard: 1x60s, the same exposure
+// orchestrator/output.py writes into the catalogues.
+function stdRow(s) {
+  const when = s.role === "start" ? "evening twilight"
+    : s.role === "end" ? "morning twilight"
+    : s.utc ? `nominal ≈ ${esc(s.utc)}` : "mid-night";
+  const am = s.airmass == null ? "" : `<span class="am">airmass ${esc(s.airmass)}</span>`;
+  const best = s.utc ? `${esc(s.utc)} ${am}` : (am || "—");
+  return `<tr class="stdrow"><td class="num">–</td>
+    <td>${objLink(s.name, s.ra, s.dec)}<span class="nominal">${when}</span></td>
+    <td colspan="2"><span class="stdtag">bright standard</span></td>
+    <td class="num">—</td><td class="num">${best}</td>
+    <td class="num">${s.vmag == null ? "—" : "V " + esc(Number(s.vmag).toFixed(1))}</td>
+    <td class="num">1×60s</td><td><span class="stdtag">flux calibration</span></td></tr>`;
 }
 
 // ---- overflow bench --------------------------------------------------

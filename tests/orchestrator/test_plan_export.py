@@ -60,3 +60,43 @@ def test_llamas_catalog_export_is_the_gui_csv_with_planner_standards():
     assert names == ["SN-A", "LTT1020"]
     ltt = out[2].split(",")
     assert ltt[7] == "EQU" and float(ltt[4]) > 0.02    # 0.311"/yr -> s/yr
+
+
+def test_sheets_list_the_planners_bright_standards_in_time_order():
+    """The print sheet and CSV carry the planner's bright standards where they
+    fall in the night: start first, a mid-night one before the first visit
+    that starts after it (across 00 UT), end last."""
+    dash = _dash()
+    plan = dash["plan"]
+    plan["timeline"] = [
+        {"utc": "23:50-00:20", "target": "SN-A", "program": "CfA-Villar",
+         "tier": "P1", "ra": 10.0, "dec": -5.0, "mag": 19.0, "exp_min": 10},
+        {"utc": "04:49-05:09", "target": "SN-B", "program": "CfA-Villar",
+         "tier": "P1", "ra": 11.0, "dec": -5.0, "mag": 19.0, "exp_min": 10},
+    ]
+    plan["standards"] = [
+        {"name": "HILT600", "role": "end", "ra": 101.3, "dec": 2.1,
+         "vmag": 10.44, "airmass": 1.4, "utc": None},
+        {"name": "LTT1020", "role": "mid", "ra": 28.7, "dec": -27.5,
+         "vmag": 11.52, "airmass": 1.51, "utc": "04:42"},
+        {"name": "CD-34d241", "role": "start", "ra": 10.4, "dec": -33.7,
+         "vmag": 11.23, "airmass": 1.04, "utc": None},
+    ]
+    order = [r[1]["name"] if r[0] == "std" else r[2]["target"]
+             for r in plan_export.plan_rows(plan)]
+    assert order == ["CD-34d241", "SN-A", "LTT1020", "SN-B", "HILT600"]
+
+    csv_rows = plan_export.observing_csv(dash).splitlines()[1:]
+    assert [r.split(",")[2] for r in csv_rows] == order
+    assert "1x60s" in csv_rows[2] and "evening twilight" in csv_rows[0]
+    # visit numbers are unchanged by the standards
+    assert csv_rows[1].startswith("1,") and csv_rows[3].startswith("2,")
+
+    txt = plan_export.observing_text(dash)
+    assert "+ 3 bright standards" in txt
+    lines = [l for l in txt.splitlines() if any(n in l for n in order)]
+    assert [next(n for n in order if n in l) for l in lines] == order
+
+    # nothing scheduled: no standards either
+    plan["timeline"] = []
+    assert plan_export.plan_rows(plan) == []

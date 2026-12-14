@@ -128,8 +128,27 @@ def test_atlas_targets_from_broker_mags_picks_bright_with_coords():
          "magnitude": 19.0},
     ])
     got = rt.atlas_targets_from_broker_mags(cands, skip_ids={"queued"}, mag_cut=20.0)
-    assert [d for d, _, _ in got] == ["bright", "order", "fallback"]
-    assert got[0] == ("bright", 10.0, -5.0)
+    # brightest first
+    assert [d for d, _, _ in got] == ["fallback", "bright", "order"]
+    assert got[1] == ("bright", 10.0, -5.0)
+
+
+def _gate_lc(n_per_band, bands=("g", "r"), snr=10.0, span=10.0):
+    rows = []
+    for b in bands:
+        for k in range(n_per_band):
+            rows.append({"mjd": 61300.0 + span * k / max(n_per_band - 1, 1),
+                         "band": b, "flux": 1000.0, "flux_err": 1000.0 / snr})
+    return pd.DataFrame(rows)
+
+
+def test_quality_gate_matches_fit_loop():
+    assert rt.lc_passes_quality_gate(_gate_lc(3))                  # 6 points, 2 bands
+    assert not rt.lc_passes_quality_gate(_gate_lc(2))              # 4 points
+    assert not rt.lc_passes_quality_gate(_gate_lc(6, bands=("g",)))  # one band
+    assert not rt.lc_passes_quality_gate(_gate_lc(3, snr=3.0))    # all S/N < 5
+    assert not rt.lc_passes_quality_gate(_gate_lc(3, span=1.0))   # < 2 d
+    assert not rt.lc_passes_quality_gate(None)
 
 
 class _RecordingAtlas:

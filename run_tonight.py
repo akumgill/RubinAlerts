@@ -1437,6 +1437,7 @@ def fetch_all_broker_candidates(fink, min_prob=0.3, days_back=30, n_fetch=500,
 
 
 ATLAS_BRIGHT_MAG_CUT = 20.0  # Only fetch ATLAS for candidates brighter than this
+ATLAS_MAX_EXTRA = 100  # one radeclist batch of ZTF-only thin-light-curve objects
 
 # Allocations file for the LLAMAS orchestrator (the single scheduling
 # authority; the pipeline itself only ranks). The example file carries
@@ -1462,8 +1463,9 @@ def atlas_targets_from_broker_mags(candidates_df, skip_ids=(),
     candidates (the bright 18-20.5 mag ones, where ATLAS helps most) never got
     ATLAS photometry. Their light curves were Fink-ZTF alerts alone: in the
     Dec 15 run 134 of 341 had at most 4 points and failed the
-    5-points-at-S/N>5 gate. Returns [(did, ra, dec)] for candidates not in
-    ``skip_ids`` whose brightest broker magnitude is below ``mag_cut``.
+    5-points-at-S/N>5 gate. Returns [(did, ra, dec)], brightest first, for
+    candidates not in ``skip_ids`` whose brightest broker magnitude is below
+    ``mag_cut``.
     """
     mag_cut = ATLAS_BRIGHT_MAG_CUT if mag_cut is None else mag_cut
     skip = {str(d) for d in skip_ids}
@@ -1481,9 +1483,25 @@ def atlas_targets_from_broker_mags(candidates_df, skip_ids=(),
         ra = pd.to_numeric(row.get('ra'), errors='coerce')
         dec = pd.to_numeric(row.get('dec'), errors='coerce')
         if np.isfinite(mag) and mag < mag_cut and pd.notna(ra) and pd.notna(dec):
-            out.append((did, float(ra), float(dec)))
+            out.append((mag, did, float(ra), float(dec)))
             skip.add(did)
-    return out
+    out.sort(key=lambda t: t[0])  # brightest first
+    return [(did, ra, dec) for _, did, ra, dec in out]
+
+
+def lc_passes_quality_gate(lc, min_snr_points=5, min_bands=2, min_span_days=2.0):
+    """True if a light curve already passes the fit loop's quality gate
+    (>= min_snr_points at S/N > 5, >= min_bands bands, >= min_span_days)."""
+    if lc is None or len(lc) == 0:
+        return False
+    lc = clean_light_curve(lc)
+    if len(lc) == 0:
+        return False
+    if 'flux' in lc.columns and 'flux_err' in lc.columns:
+        lc = lc[(lc['flux'] / lc['flux_err']).abs() > 5]
+    if len(lc) < min_snr_points or lc['band'].nunique() < min_bands:
+        return False
+    return (lc['mjd'].max() - lc['mjd'].min()) >= min_span_days
 
 
 def _atlas_filter_to_nJy(by_filter):
@@ -1772,40 +1790,6 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                       chain='phot:fink',
                       note=f'{fink_empty} empty, {n_no_rubin} ZTF-only not queried')
 
-    # ZTF-only (and any other no-Rubin-light-curve) candidates: judge
-    # brightness on the broker magnitudes instead.
-    if fetch_atlas:
-        queued = {d for d, _, _ in bright_for_atlas} | {str(d) for d in fink_data}
-        extra = atlas_targets_from_broker_mags(candidates_df, skip_ids=queued)
-        if extra:
-            logger.info("ATLAS: +%d candidates without a Rubin light curve "
-                        "(broker mag < %.1f)", len(extra), ATLAS_BRIGHT_MAG_CUT)
-            bright_for_atlas = bright_for_atlas + extra
-
-    # ---- Batch ATLAS for bright candidates ----
-    atlas_data = {}  # did -> DataFrame (nJy format)
-    if fetch_atlas and bright_for_atlas and HAS_ATLAS:
-        logger.info("ATLAS: %d candidates brighter than %.1f mag — submitting batch",
-                     len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
-        try:
-            atlas_client = AtlasClient()
-            batch_phot = atlas_client.fetch_batch_photometry(
-                bright_for_atlas, mjd_min=atlas_mjd_min)
-            for oid, by_filter in batch_phot.items():
-                atlas_df = _atlas_filter_to_nJy(by_filter)
-                if atlas_df is not None and len(atlas_df) > 0:
-                    atlas_data[oid] = atlas_df
-            logger.info("ATLAS: %d/%d candidates returned photometry",
-                         len(atlas_data), len(bright_for_atlas))
-        except Exception as e:
-            logger.warning("ATLAS batch fetch failed: %s", e)
-        funnel.register(candidates_df)
-        funnel.record('photometry: ATLAS forced photometry', list(atlas_data),
-                      inp=[d for d, _, _ in bright_for_atlas], chain='phot:atlas')
-    elif fetch_atlas and not bright_for_atlas:
-        logger.info("ATLAS: no candidates brighter than %.1f mag — skipping",
-                     ATLAS_BRIGHT_MAG_CUT)
-
     # ---- Batch ZTF photometry: Fink-ZTF (live) preferred, ALeRCE fallback ----
     # Objects discovered from ZTF carry a ztf_oid; pull their light curves from
     # the live Fink-ZTF portal first (Rubin/Fink-LSST is dark and ALeRCE stale
@@ -1845,6 +1829,52 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         funnel.register(candidates_df)
         funnel.record('photometry: ZTF light curve (Fink-ZTF, ALeRCE)',
                       list(ztf_data), inp=list(dia_ids), chain='phot:ztf')
+    # ---- ATLAS for candidates whose light curve would fail the fit gate ----
+    # Candidates with no Rubin light curve (ZTF-only) are judged on broker
+    # magnitudes. Only those whose ZTF light curve would fail the fit-loop
+    # quality gate are sent, brightest first and at most ATLAS_MAX_EXTRA:
+    # ATLAS works through one user's tasks at roughly 15 s each, so ~300
+    # objects would overrun the client's 30-min poll timeout.
+    if fetch_atlas:
+        queued = {d for d, _, _ in bright_for_atlas} | {str(d) for d in fink_data}
+        extra = [t for t in atlas_targets_from_broker_mags(candidates_df,
+                                                           skip_ids=queued)
+                 if not lc_passes_quality_gate(ztf_data.get(t[0]),
+                                               min_snr_points, min_bands)]
+        if len(extra) > ATLAS_MAX_EXTRA:
+            logger.info("ATLAS: %d thin-light-curve candidates; keeping the "
+                        "brightest %d", len(extra), ATLAS_MAX_EXTRA)
+            extra = extra[:ATLAS_MAX_EXTRA]
+        if extra:
+            logger.info("ATLAS: +%d candidates without a Rubin light curve "
+                        "whose ZTF light curve fails the fit gate (broker mag "
+                        "< %.1f)", len(extra), ATLAS_BRIGHT_MAG_CUT)
+            bright_for_atlas = bright_for_atlas + extra
+
+    # ---- Batch ATLAS for bright candidates ----
+    atlas_data = {}  # did -> DataFrame (nJy format)
+    if fetch_atlas and bright_for_atlas and HAS_ATLAS:
+        logger.info("ATLAS: %d candidates brighter than %.1f mag — submitting batch",
+                     len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
+        try:
+            atlas_client = AtlasClient()
+            batch_phot = atlas_client.fetch_batch_photometry(
+                bright_for_atlas, mjd_min=atlas_mjd_min)
+            for oid, by_filter in batch_phot.items():
+                atlas_df = _atlas_filter_to_nJy(by_filter)
+                if atlas_df is not None and len(atlas_df) > 0:
+                    atlas_data[oid] = atlas_df
+            logger.info("ATLAS: %d/%d candidates returned photometry",
+                         len(atlas_data), len(bright_for_atlas))
+        except Exception as e:
+            logger.warning("ATLAS batch fetch failed: %s", e)
+        funnel.register(candidates_df)
+        funnel.record('photometry: ATLAS forced photometry', list(atlas_data),
+                      inp=[d for d, _, _ in bright_for_atlas], chain='phot:atlas')
+    elif fetch_atlas and not bright_for_atlas:
+        logger.info("ATLAS: no candidates brighter than %.1f mag — skipping",
+                     ATLAS_BRIGHT_MAG_CUT)
+
     # ---- Photometry coverage guard: 0 light curves is a sourcing failure ----
     n_cov, n_tot = photometry_coverage(dia_ids, fink_data, ztf_data, atlas_data)
     if n_tot > 0 and n_cov == 0:

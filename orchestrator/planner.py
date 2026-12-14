@@ -400,9 +400,9 @@ def compute_observability(targets: List[Target], evening: Time,
         # must still reach the reservation pass (its guarantee outranks the
         # normal minimum-window cutoff), so we keep it even when the window is
         # shorter than a full exposure+overhead block.
-        needed = t.exposure_minutes + config.overhead_minutes
+        needed = t.exposure_minutes + config.visit_overhead_minutes
         if not math.isfinite(needed):
-            needed = config.fallback_exposure_minutes + config.overhead_minutes
+            needed = config.fallback_exposure_minutes + config.visit_overhead_minutes
         window_min = t.window_hours * 60.0
         if window_min < needed:
             if _is_honored_mustsee(t, primary_program):
@@ -763,17 +763,12 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         mandatory reservation pass). Mirrors the greedy loop's exposure split
         and charging fields so reserved blocks are billed identically."""
         dur = end - start
-        total_exp_min = dur.to(u.minute).value - config.overhead_minutes
+        total_exp_min = dur.to(u.minute).value - config.visit_overhead_minutes
         total_exp_sec = max(0, int(total_exp_min * 60))
-        n_exp = max(1, math.ceil(total_exp_sec / config.max_single_exposure_sec))
-        exp_sec = int(round(total_exp_sec / n_exp / config.exposure_round_sec)
-                      * config.exposure_round_sec)
-        if exp_sec < 10:
-            exp_sec = 10
-            n_exp = 1
+        n_exp, exp_sec = config.split_visit(total_exp_sec)
         mid = start + dur / 2
         am = _get_airmass(t.coord, mid, config.location)
-        charged_min = exp_sec * n_exp / 60.0 + config.overhead_minutes
+        charged_min = exp_sec * n_exp / 60.0 + config.visit_overhead_minutes
         wall_min = dur.to(u.minute).value
         return ScheduledEntry(
             target=t, start=start, end=end, airmass=am,
@@ -814,7 +809,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         exp_min = t.exposure_minutes
         if not math.isfinite(exp_min):
             exp_min = config.fallback_exposure_minutes
-        dur = (exp_min + config.overhead_minutes) * u.minute
+        dur = (exp_min + config.visit_overhead_minutes) * u.minute
 
         # Preferred placement: centered on transit (lowest airmass), clamped to
         # the observable window and the night.
@@ -946,7 +941,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                 if config.slew_rate_deg_per_min > 0:
                     slew_min = sep_deg / config.slew_rate_deg_per_min
             ops_min = config.acquisition_buffer_minutes + slew_min
-            dur = (exp_min + config.overhead_minutes + ops_min) * u.minute
+            dur = (exp_min + config.visit_overhead_minutes + ops_min) * u.minute
 
             # Check target is observable now
             if t.window_start is None or t.window_end is None:
@@ -986,7 +981,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             balance = 0.0
             over_band = False
             if fair_share:
-                charged_est = exp_min + config.overhead_minutes
+                charged_est = exp_min + config.visit_overhead_minutes
                 tot_after = sum(sched_science_min.values()) + charged_est
                 share_after = (sched_science_min.get(t.program, 0.0)
                                + charged_est) / tot_after
@@ -1049,7 +1044,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             exp_min = best.exposure_minutes
             if not math.isfinite(exp_min):
                 exp_min = config.fallback_exposure_minutes
-            dur = (exp_min + config.overhead_minutes + best_ops_min) * u.minute
+            dur = (exp_min + config.visit_overhead_minutes + best_ops_min) * u.minute
 
             # Gap fill: check if next target's window_start leaves a small gap
             next_ws = None
@@ -1083,15 +1078,9 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             # Split total into sub-exposures of at most max_single_exposure_sec
             # each (CR mitigation), per-frame rounded to exposure_round_sec.
             total_exp_min = (dur.to(u.minute).value
-                             - config.overhead_minutes - best_ops_min)
+                             - config.visit_overhead_minutes - best_ops_min)
             total_exp_sec = int(total_exp_min * 60)
-            max_single_sec = config.max_single_exposure_sec
-            n_exp = max(1, math.ceil(total_exp_sec / max_single_sec))
-            exp_sec = int(round(total_exp_sec / n_exp / config.exposure_round_sec)
-                          * config.exposure_round_sec)
-            if exp_sec < 10:
-                exp_sec = 10
-                n_exp = 1
+            n_exp, exp_sec = config.split_visit(total_exp_sec)
 
             mid = current + dur / 2
             am = _get_airmass(best.coord, mid, config.location)
@@ -1100,7 +1089,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             # (exp_sec x n_exp) + overhead. The wall-clock window (dur) may be
             # larger because of gap-fill stretch above — that slack is padding,
             # not science, so we record it separately and never bill it.
-            charged_min = exp_sec * n_exp / 60.0 + config.overhead_minutes
+            charged_min = exp_sec * n_exp / 60.0 + config.visit_overhead_minutes
             wall_min = dur.to(u.minute).value
             padding_min = max(0.0, wall_min - charged_min)
 
@@ -1160,7 +1149,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                 if _am_ok(t, new_am, config):
                     entry.end = new_end
                     entry.airmass = new_am
-                    total_exp_min = (entry.end - entry.start).to(u.minute).value - config.overhead_minutes
+                    total_exp_min = (entry.end - entry.start).to(u.minute).value - config.visit_overhead_minutes
                     entry.exp_sec = int(
                         round(total_exp_min * 60 / entry.n_exp
                               / config.exposure_round_sec)

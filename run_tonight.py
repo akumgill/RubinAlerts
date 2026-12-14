@@ -2590,6 +2590,12 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
     return summary
 
 
+# Brightest plausible SN Ia peak (absolute, observed band, no K-correction).
+# A NED host z implying a brighter transient is a wrong association. Normal
+# Ia peak near -19.3; 91T-likes reach ~-20; -21 leaves room for K-terms.
+NED_HOST_MAX_LUMINOSITY = -21.0
+
+
 def enrich_finalist_redshifts(summary, fit_results, use_salt=False):
     """Fill in redshifts for FINAL candidates that lack one (TNS then NED).
 
@@ -2624,7 +2630,7 @@ def enrich_finalist_redshifts(summary, fit_results, use_salt=False):
     # --- TNS: local cross-match against the cached daily dump (ONE download
     # per night instead of per-object rate-limited cone searches); serial
     # cone-search fallback only if the dump is unavailable. ---
-    n_tns = n_ned = 0
+    n_tns = n_ned = n_ned_lum = 0
     gained = {}  # idx -> (z, source_label)
     tns_hits = {}
     if HAS_TNS:
@@ -2699,6 +2705,22 @@ def enrich_finalist_redshifts(summary, fit_results, use_salt=False):
                 if pd.notna(z) and z > 0:
                     match = summary.index[summary['diaObjectId'] == nrow['diaObjectId']]
                     if len(match):
+                        # An 18" NED cone can return a background galaxy or
+                        # QSO. Refuse a z that would make the transient more
+                        # luminous than any SN Ia at peak (Dec 13: AT2026ajjm
+                        # r 19.7 got z = 2.69, M = -27, and V(z) = 1.0).
+                        pm = summary.at[match[0], 'peak_mag']
+                        if (np.isfinite(pm) and float(pm)
+                                - float(_cosmo.distmod(float(z)).value)
+                                < NED_HOST_MAX_LUMINOSITY):
+                            n_ned_lum += 1
+                            logger.info(
+                                "z-enrichment: NED z=%.3f for %s refused "
+                                "(peak %.2f -> M %.1f, brighter than %.1f)",
+                                float(z), nrow['diaObjectId'], float(pm),
+                                float(pm) - float(_cosmo.distmod(float(z)).value),
+                                NED_HOST_MAX_LUMINOSITY)
+                            continue
                         gained[match[0]] = (float(z), f"ned:{nrow.get('ned_name', '')}")
                         n_ned += 1
         except Exception as e:
@@ -2751,9 +2773,10 @@ def enrich_finalist_redshifts(summary, fit_results, use_salt=False):
     else:
         summary['redshift_known'] = False
 
-    logger.info("Redshift enrichment: gained %d (TNS spec-z %d, NED host %d); "
+    logger.info("Redshift enrichment: gained %d (TNS spec-z %d, NED host %d, "
+                "%d NED z refused as too luminous); "
                 "%d SALT fixed-z refits; %d/%d finalists have a reliable z",
-                len(gained), n_tns, n_ned, n_refit,
+                len(gained), n_tns, n_ned, n_ned_lum, n_refit,
                 int(summary['redshift_known'].sum()), len(summary))
     return summary
 

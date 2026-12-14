@@ -187,6 +187,41 @@ class LLAMASConfig:
     # clean, schedulable exposure strings.
     max_single_exposure_sec: float = 900.0   # 15 min cap per sub-exposure (CR mitigation)
     exposure_round_sec: float = 10.0         # round per-frame exposure to this granularity
+    # Minimum sub-exposures per visit: the cosmic-ray median triplet (Chris's
+    # protocol; LLAMAS dithering is listed unavailable since May 2026, so the
+    # frames are the only CR rejection). 1 restores single-frame visits.
+    sub_exposures: int = 3
+
+    # Readout. LLAMAS cookbook (read 2026-12-13): SLOW is the science mode,
+    # 60 s and 2.6 e- read noise; FAST is 10 s but 12 e-, for centering and
+    # quicklook. At R ~ 2000 a 0.75" spaxel collects only tens of sky
+    # electrons per pixel in a few minutes, so fast reads would dominate the
+    # noise on an r ~ 22 target. ``overhead_minutes`` was calibrated on planned
+    # gaps and is taken to cover ONE readout; each further sub-exposure adds
+    # ``readout_seconds``. That may double-count if the calibration already
+    # held all the reads, so the extra is an upper bound. 0 turns it off.
+    readout_seconds: float = 60.0
+
+    @property
+    def visit_overhead_minutes(self) -> float:
+        """Per-visit overhead: the calibrated setup plus the readouts the
+        setup figure does not already hold (sub_exposures - 1)."""
+        extra = max(0, int(self.sub_exposures) - 1) * float(self.readout_seconds)
+        return float(self.overhead_minutes) + extra / 60.0
+
+    def split_visit(self, total_exp_sec: float) -> tuple:
+        """Total shutter seconds -> (n_exp, exp_sec): at least
+        ``sub_exposures`` frames, none longer than ``max_single_exposure_sec``,
+        each rounded to ``exposure_round_sec`` (10 s floor)."""
+        import math as _m
+        total = max(0.0, float(total_exp_sec))
+        n = max(1, int(self.sub_exposures),
+                _m.ceil(total / self.max_single_exposure_sec) if total else 1)
+        sec = int(round(total / n / self.exposure_round_sec)
+                  * self.exposure_round_sec)
+        if sec < 10:
+            return 1, 10
+        return n, sec
 
     @property
     def location(self) -> EarthLocation:

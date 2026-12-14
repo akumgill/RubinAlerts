@@ -77,6 +77,33 @@ const chip = (t) =>
 const esc = (s) =>
   String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// ---- object links: click a name to see the object elsewhere ------------
+// TNS for an AT/SN name, Fink's ZTF or LSST portal for a broker id, and a
+// Legacy Survey sky view at the coordinates for anything (standards included).
+function objectUrl(name) {
+  const n = String(name || "").trim();
+  let m = n.match(/^(?:SN|AT)\s*(\d{4}[a-z]+)$/i);
+  if (m) return `https://www.wis-tns.org/object/${encodeURIComponent(m[1])}`;
+  if (/^ZTF\d{2}[a-z]{7}$/i.test(n)) return `https://ztf.fink-portal.org/${encodeURIComponent(n)}`;
+  if (/^\d{15,20}$/.test(n)) return `https://lsst.fink-portal.org/${encodeURIComponent(n)}`;
+  return null;
+}
+function skyUrl(ra, dec) {
+  const r = Number(ra), d = Number(dec);
+  if (!isFinite(r) || !isFinite(d)) return null;
+  return `https://www.legacysurvey.org/viewer?ra=${r.toFixed(5)}&dec=${d.toFixed(5)}` +
+    `&layer=ls-dr10&zoom=16&mark=${r.toFixed(5)},${d.toFixed(5)}`;
+}
+function objLink(name, ra, dec) {
+  const u = objectUrl(String(name || "").replace(/@am.*$/, ""));
+  const sky = skyUrl(ra, dec);
+  const label = u
+    ? `<a class="tname objlink" href="${esc(u)}" target="_blank" rel="noopener">${esc(name)}</a>`
+    : `<span class="tname">${esc(name)}</span>`;
+  return label + (sky
+    ? ` <a class="skylink" href="${esc(sky)}" target="_blank" rel="noopener" title="Legacy Survey DR10 image at these coordinates">sky</a>`
+    : "");
+}
 // stable id for write endpoints: prefer explicit id, fall back to name
 const idOf = (t) => (t.id != null ? t.id : t.name);
 // observability-window flag: colour-codes whether a target is leaving early,
@@ -446,7 +473,7 @@ function renderObserved() {
       const method = g.method === "unassociated"
         ? '<span style="color:var(--err)">unassociated</span>'
         : esc(g.method);
-      return `<tr><td><span class="tname">${esc(g.name)}</span></td>
+      return `<tr><td>${objLink(g.name)}</td>
         <td>${g.program ? `<span class="dot" style="background:${RAW[g.program] || "var(--slate)"}"></span>${esc(g.program)}` : "—"}</td>
         <td class="num">${g.n}</td>
         <td class="num">${Math.round(g.sec / 60)}m</td>
@@ -740,7 +767,7 @@ function renderPlan() {
       ? `${esc(t.obs_best)}${t.min_airmass == null ? "" : ` <span class="am">airmass ${esc(t.min_airmass)}</span>`}` : "—";
     const nominal = e.utc ? `<span class="nominal">nominal ≈ ${esc(e.utc)}</span>` : "";
     return `<tr><td class="num">${i + 1}</td>
-      <td><span class="tname">${esc(e.target)}</span>${nominal}</td>
+      <td>${objLink(e.target, e.ra != null ? e.ra : t.ra, e.dec != null ? e.dec : t.dec)}${nominal}</td>
       <td><span class="dot" style="background:${RAW[e.program]}"></span>${esc(e.program)}</td>
       <td>${chip(e.tier)}</td>
       <td class="num">${win}</td><td class="num">${best}</td>
@@ -756,7 +783,7 @@ function renderOverflow() {
   const overRows = DATA.targets.filter((t) => t.status === "overflow")
     .sort((a, b) => order[a.tier] - order[b.tier]);
   $("overbody").innerHTML = overRows.map((t, i) =>
-    `<tr><td class="num">${i + 1}</td><td class="num">—</td><td>${esc(t.name)}</td>
+    `<tr><td class="num">${i + 1}</td><td class="num">—</td><td>${objLink(t.name, t.ra, t.dec)}</td>
      <td><span class="dot" style="background:${RAW[t.program]}"></span>${esc(t.program)}</td><td>${chip(t.tier)}</td>
      <td class="num">${esc(t.ra)}</td><td class="num">${esc(t.dec)}</td><td class="num">${t.mag == null ? "—" : esc(t.mag)}</td>
      <td class="num">~${esc(t.exp_est)}m</td><td class="num">—</td></tr>`
@@ -887,7 +914,7 @@ function queueRow(t, caller, brk) {
         aria-label="select ${esc(t.name)} for an observing plan">`
     : "";
   return `<tr class="q${brk ? " tierbreak" : ""}${mine ? " mine" : ""}" data-prog="${esc(t.program)}">
-    <td>${pick}</td><td>${chip(t.tier)}</td><td>${esc(t.name)}${obsMark}</td>
+    <td>${pick}</td><td>${chip(t.tier)}</td><td>${objLink(t.name, t.ra, t.dec)}${obsMark}</td>
     <td><span class="dot" style="background:${RAW[t.program] || "var(--slate)"}"></span>${esc(t.program)}</td>
     <td class="num">${t.mag == null ? "—" : esc(t.mag)}</td><td>${st}</td>
     <td>${manage}</td></tr>`;

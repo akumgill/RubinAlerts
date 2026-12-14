@@ -118,6 +118,16 @@ def _moon_phase_for(date: str) -> str:
         return "grey"
 
 
+def _keywords_for(target, mandatory: bool) -> str:
+    """Planner keywords for a queue row. P0 -> mandatory; a P0 whose notes
+    start "warm-up" also gets ``warmup``, which the planner reserves first, at
+    the start of its window (scripts/tabletop_night stages warm-ups so)."""
+    if not mandatory:
+        return ""
+    notes = str(getattr(target, "notes", "") or "").lstrip().lower()
+    return "mandatory; warmup" if notes.startswith("warm-up") else "mandatory"
+
+
 def _materialize_csv(targets, path: str) -> None:
     cols = ["name", "ra", "dec", "priority", "mag", "redshift",
             "exposure", "program", "keywords", "notes",
@@ -137,7 +147,7 @@ def _materialize_csv(targets, path: str) -> None:
                 "exposure": "" if not math.isfinite(t.exposure_minutes)
                             else f"{t.exposure_minutes:.1f}",
                 "program": t.program,
-                "keywords": "mandatory" if mandatory else "",
+                "keywords": _keywords_for(t, mandatory),
                 "notes": t.notes or "",
                 # per-target airmass range (stamped #5) -> hard planner constraint
                 "airmass_min": "" if not math.isfinite(t.airmass_min)
@@ -222,7 +232,11 @@ def preview_plan(service, date: str, moon: str = None,
     active = service.active(instrument=instrument)
     moon = moon or _moon_phase_for(date)
     # Slit acquisition dominates LDSS3 per-target overhead; IFU is ~1 min.
-    cfg = LLAMASConfig(overhead_minutes=10.0) if instrument == "LDSS3" else LLAMASConfig()
+    # LDSS3's 10-min overhead is a slit-acquisition guess that already holds
+    # its reads; the LLAMAS readout model (sub_exposures x slow reads) is
+    # LLAMAS-specific, so it is switched off there.
+    cfg = (LLAMASConfig(overhead_minutes=10.0, readout_seconds=0.0)
+           if instrument == "LDSS3" else LLAMASConfig())
 
     if not active:
         # Nothing queued for this instrument yet, but the night still exists:

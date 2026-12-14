@@ -59,8 +59,9 @@ def _exp_spec(t: dict, total_min) -> str:
         return f"{int(n)}x{int(sec)}s"
     try:
         if total_min:
-            from core.snr_etc import split_exposure
-            ns, ss = split_exposure(float(total_min))
+            # the same split the scheduler charges for (CR triplet, 900 s cap)
+            from orchestrator.config import LLAMAS_CONFIG
+            ns, ss = LLAMAS_CONFIG.split_visit(float(total_min) * 60.0)
             if ns:
                 return f"{ns}x{ss}s"
     except Exception:

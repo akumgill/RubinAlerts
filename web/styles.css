@@ -73,6 +73,10 @@ h2 .hint{font-weight:400;font-size:.8rem;color:var(--faint);margin-left:.4rem;}
 .exports a:hover{color:var(--ink);border-color:var(--slate);}
 /* observing-plan target cell + observability-window flag */
 .tname{font-weight:600;}
+a.objlink{color:inherit;text-decoration:none;border-bottom:1px dotted var(--slate);}
+a.objlink:hover{border-bottom-style:solid;}
+a.skylink{font-size:.68rem;color:var(--slate);text-decoration:none;margin-left:.15rem;}
+a.skylink:hover{text-decoration:underline;}
 .nominal{display:block;font-size:.68rem;color:var(--faint);font-family:var(--mono);}
 .wflag{font-size:.72rem;white-space:nowrap;}
 .am{color:var(--faint);font-size:.72rem;}

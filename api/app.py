@@ -282,9 +282,12 @@ def etc_suggest(request: Request, mag: float, band: str = "r",
     minutes = float(min(MAX_EXPOSURE_MIN, max(MIN_EXPOSURE_MINUTES, t)))
     binding = ("cap" if t > MAX_EXPOSURE_MIN
                else "floor" if t < MIN_EXPOSURE_MINUTES else "snr")
-    # canonical CR-median protocol: 3 equal sub-exposures, each a multiple of 10 s
-    sub_s = max(10.0, round(minutes * 60.0 / 3.0 / 10.0) * 10.0)
-    return {"minutes": round(3 * sub_s / 60.0, 2), "n_exposures": 3,
+    # canonical CR-median protocol: LLAMASConfig.sub_exposures (3) equal
+    # sub-exposures, each a multiple of 10 s
+    from orchestrator.config import LLAMAS_CONFIG
+    n_sub = max(1, int(LLAMAS_CONFIG.sub_exposures))
+    sub_s = max(10.0, round(minutes * 60.0 / n_sub / 10.0) * 10.0)
+    return {"minutes": round(n_sub * sub_s / 60.0, 2), "n_exposures": n_sub,
             "exposure_seconds": sub_s, "snr": DEFAULT_TARGET_SNR,
             "n_bin": DEFAULT_N_BIN, "extrapolated": bool(extrapolated),
             "snr_minutes": round(t, 2),
@@ -411,8 +414,9 @@ def _obsplan_row(t) -> dict:
     else:
         total_min = (t.exposure_minutes
                      if _math.isfinite(t.exposure_minutes) else 45.0)
-        n_exp = 3
-        exp_sec = max(10.0, round(total_min * 60.0 / 3.0 / 10.0) * 10.0)
+        from orchestrator.config import LLAMAS_CONFIG
+        n_exp = max(1, int(LLAMAS_CONFIG.sub_exposures))
+        exp_sec = max(10.0, round(total_min * 60.0 / n_exp / 10.0) * 10.0)
     return {"name": t.name or f"{t.program}-{t.id}",
             "ra": t.canonical_ra, "dec": t.canonical_dec,
             "mag": t.mag if _math.isfinite(t.mag) else None,
@@ -507,10 +511,13 @@ def obsplan(request: Request, payload: dict = Body(...),
         first = _win.get(rows[0]["name"]) if rows else None
         if first is not None and first.window_start is not None:
             cursor = max(cursor, first.window_start.datetime)
+        read = float(LLAMAS_CONFIG.readout_seconds)
         for r in rows:
             r["start"] = cursor
+            # the setup figure holds one readout; each further frame adds one
             cursor = cursor + timedelta(
-                seconds=r["n_exp"] * r["exp_sec"]) + over
+                seconds=r["n_exp"] * r["exp_sec"]
+                + max(0, int(r["n_exp"]) - 1) * read) + over
     except Exception as e:      # no twilight solve — night plan degrades to '—'
         logger.warning("obsplan: could not assign start times (%s)", e)
 

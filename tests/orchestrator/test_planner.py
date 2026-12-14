@@ -199,7 +199,7 @@ def test_slew_time_extends_wall_clock(tmp_path):
     if len(plan.scheduled) == 2:
         e2 = plan.scheduled[1]
         wall = (e2.end - e2.start).to_value('min')
-        base = 20.0 + config.overhead_minutes
+        base = 20.0 + config.visit_overhead_minutes
         # buffer (2 min) + slew (~60 deg / 60 deg-per-min = ~1 min) charged
         assert wall >= base + config.acquisition_buffer_minutes - 0.5
         # science-time charging invariant: ops time is NOT billed
@@ -325,3 +325,19 @@ def test_urgency_scales_with_value_so_a_p5_preempts_nothing():
         assert (boosted == 0) is expect_zero
     # a boosted P2 must be able to beat an unboosted P1 (the whole point)
     assert (5 - 2) * 100 * URGENCY_AT_RISK_MULTIPLIER > (5 - 1) * 100
+
+
+def test_readout_model_and_visit_split():
+    """Slow readout (cookbook): the calibrated setup holds one read, each
+    further frame of the CR triplet adds readout_seconds; split_visit gives
+    at least sub_exposures frames and honours the per-frame cap."""
+    from orchestrator.config import LLAMASConfig
+    c = LLAMASConfig()
+    assert c.visit_overhead_minutes == c.overhead_minutes + 2.0   # 3 x 60 s
+    assert LLAMASConfig(readout_seconds=0.0).visit_overhead_minutes == c.overhead_minutes
+    assert LLAMASConfig(sub_exposures=1).visit_overhead_minutes == c.overhead_minutes
+    assert c.split_visit(600) == (3, 200)
+    assert LLAMASConfig(sub_exposures=2).split_visit(600) == (2, 300)
+    assert LLAMASConfig(sub_exposures=1).split_visit(600) == (1, 600)
+    assert c.split_visit(3600) == (4, 900)      # cap 900 s per frame
+    assert c.split_visit(0) == (1, 10)

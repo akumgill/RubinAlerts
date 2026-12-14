@@ -68,8 +68,12 @@ function objectCell(c) {
   }
   const name = c.ztf_oid || c.diaObjectId || "?";
   const sub = (c.ztf_oid && c.diaObjectId && c.ztf_oid !== c.diaObjectId) ? c.diaObjectId : "";
-  return `<span class="tname">${esc(name)}</span>` +
-    (sub ? `<span class="subid">${esc(sub)}</span>` : "");
+  const url = /^ZTF\d{2}[a-z]{7}$/i.test(name) ? `https://ztf.fink-portal.org/${encodeURIComponent(name)}`
+    : /^\d{15,20}$/.test(String(name)) ? `https://lsst.fink-portal.org/${encodeURIComponent(name)}` : null;
+  const label = url
+    ? `<a class="objlink" href="${url}" target="_blank" rel="noopener">${esc(name)}</a>`
+    : `<span class="tname">${esc(name)}</span>`;
+  return label + (sub ? `<span class="subid">${esc(sub)}</span>` : "");
 }
 
 // ---- observed badge (item F): pointings already ingested on-sky --------
@@ -501,9 +505,16 @@ function linkRow(c) {
     const bare = String(c.tns_name).replace(/^(SN|AT)\s+/i, "");
     links.push(`<a href="https://www.wis-tns.org/object/${encodeURIComponent(bare)}" target="_blank" rel="noopener">TNS</a>`);
   }
-  if (c.ztf_oid) {
-    links.push(`<a href="https://fink-portal.org/${encodeURIComponent(c.ztf_oid)}" target="_blank" rel="noopener">Fink portal</a>`);
+  if (c.ztf_oid && /^ZTF/i.test(c.ztf_oid)) {
+    links.push(`<a href="https://ztf.fink-portal.org/${encodeURIComponent(c.ztf_oid)}" target="_blank" rel="noopener">Fink (ZTF)</a>`);
     links.push(`<a href="https://alerce.online/object/${encodeURIComponent(c.ztf_oid)}" target="_blank" rel="noopener">ALeRCE</a>`);
+  }
+  if (c.diaObjectId && /^\d{15,20}$/.test(String(c.diaObjectId))) {
+    links.push(`<a href="https://lsst.fink-portal.org/${encodeURIComponent(c.diaObjectId)}" target="_blank" rel="noopener">Fink (Rubin)</a>`);
+  }
+  if (isFinite(Number(c.ra)) && isFinite(Number(c.dec))) {
+    const r = Number(c.ra).toFixed(5), d = Number(c.dec).toFixed(5);
+    links.push(`<a href="https://www.legacysurvey.org/viewer?ra=${r}&dec=${d}&layer=ls-dr10&zoom=16&mark=${r},${d}" target="_blank" rel="noopener">Legacy Survey image</a>`);
   }
   return links.length ? `<div class="linkrow">${links.join("")}</div>` : "";
 }

@@ -69,3 +69,32 @@ def test_warmup_picks_bright_confirmed_ia_up_at_evening():
     picks = select_warmup_targets(df, date, n=3)
     assert list(df.loc[picks, 'object_id']) == ['best', 'ok']
     assert select_warmup_targets(df, date, n=0) == []
+
+
+
+def test_tabletop_pick_rows_ztf_floor_and_warmups():
+    """--min-ztf stages the best ZTF-only objects (P1) in place of the lowest
+    Rubin rows; warm-up rows are never counted as science picks."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "tabletop_night", os.path.join(os.path.dirname(__file__), "..", "..",
+                                       "scripts", "tabletop_night.py"))
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    df = pd.DataFrame({
+        "score_rate": [9, 8, 7, 6, 5, 4, 3],
+        "surveys": ["Rubin", "Rubin", "Rubin", "ZTF", "Rubin", "ZTF", "ZTF"],
+        "keywords": ["", "", "", "", "", "", "mandatory; warmup"]})
+    picked, hedged = tt.pick_rows(df, top=4, min_ztf=0)
+    assert list(picked.index) == [0, 1, 2, 3] and hedged == set()
+    picked, hedged = tt.pick_rows(df, top=4, min_ztf=2)
+    assert hedged == {3, 5}                     # best two ZTF, warm-up excluded
+    assert sorted(picked.index) == [0, 1, 3, 5]  # Rubin rank 3 made room
+    assert len(picked) == 4
+
+
+def test_bridge_marks_p0_warmups():
+    from types import SimpleNamespace as NS
+    from api.scheduler_bridge import _keywords_for
+    assert _keywords_for(NS(notes="warm-up (bright TNS SN Ia); x"), True) == "mandatory; warmup"
+    assert _keywords_for(NS(notes="standard"), True) == "mandatory"
+    assert _keywords_for(NS(notes="warm-up"), False) == ""

@@ -61,7 +61,53 @@ def llamas_exposure_minutes(r_mag: float) -> float:
     return float(min(MAX_EXPOSURE_MIN, max(MIN_EXPOSURE_MINUTES, t)))
 
 
-def build_items(night_dir: str, target_date: str, top: int, config) -> list:
+def target_name(row) -> str:
+    """TNS name, else the ZTF id, else the Rubin diaObjectId. (A Rubin object
+    with no TNS name used to come out as 'nan' via the empty ztf_oid.)"""
+    for col in ("tns_name", "ztf_oid", "diaObjectId"):
+        v = row.get(col)
+        if isinstance(v, str) and v.strip() and v.strip().lower() != "nan":
+            return v.strip()
+        if col == "diaObjectId" and v is not None and v == v:
+            return str(int(v)) if isinstance(v, float) else str(v)
+    return "unnamed"
+
+
+def _is_rubin(row) -> bool:
+    return "Rubin" in str(row.get("surveys") or "")
+
+
+def _is_warmup(row) -> bool:
+    return "warmup" in str(row.get("keywords") or "").replace("-", "").lower()
+
+
+def pick_rows(df, top: int, min_ztf: int = 0):
+    """The science rows to stage, in ranking order: the top ``top`` by
+    score_rate, plus the best ``min_ztf`` ZTF-only objects by the same score
+    (returned as the second value, to be staged P1), which replace the
+    lowest-ranked Rubin rows. Warm-ups are excluded here; they are staged
+    separately as P0.
+
+    The ZTF floor is a hedge, not a value judgement: until the Rubin P(SN)
+    classifiers are checked against spectra, a P(SN) of 0.65 from Rubin and
+    0.37 from ZTF are not known to mean the same thing (Dec 13, 2026)."""
+    import pandas as pd
+    df = df[~df.apply(_is_warmup, axis=1)].sort_values("score_rate",
+                                                        ascending=False)
+    picked = df.head(top)
+    if min_ztf <= 0:
+        return picked, set()
+    # The best min_ztf ZTF-only objects are staged P1 whether or not they made
+    # the top on their own; those that did not replace the lowest Rubin rows.
+    best_ztf = df[~df.apply(_is_rubin, axis=1)].head(min_ztf)
+    extra = best_ztf.drop(picked.index, errors="ignore")
+    rubin_tail = list(picked[picked.apply(_is_rubin, axis=1)].index[::-1])
+    picked = pd.concat([picked.drop(rubin_tail[:len(extra)]), extra])
+    return picked.sort_values("score_rate", ascending=False), set(best_ztf.index)
+
+
+def build_items(night_dir: str, target_date: str, top: int, config,
+                min_ztf: int = 0, warmups: bool = True) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"))
     run_night = os.path.basename(night_dir.rstrip("/")).replace("ut", "")
@@ -70,10 +116,14 @@ def build_items(night_dir: str, target_date: str, top: int, config) -> list:
     logger.info("fading %+d day(s) from the %s run to %s", shift,
                 run_d.isoformat(), target_date)
 
-    df = df.sort_values("score_rate", ascending=False)
+    picked, hedged = pick_rows(df, top, min_ztf)
+    rows = [(r, "science", i) for i, (_, r) in enumerate(picked.iterrows())]
+    if warmups:
+        wu = df[df.apply(_is_warmup, axis=1)]
+        rows = [(r, "warmup", -1) for _, r in wu.iterrows()] + rows
     items, skipped = [], 0
-    for i, (_, r) in enumerate(df.head(top).iterrows()):
-        name = r["tns_name"] if isinstance(r.get("tns_name"), str) else r.get("ztf_oid")
+    for r, kind, i in rows:
+        name = target_name(r)
         peak, dt = r.get("peak_mag"), r.get("delta_t")
         if not (isinstance(peak, (int, float)) and math.isfinite(peak)):
             skipped += 1
@@ -92,15 +142,25 @@ def build_items(night_dir: str, target_date: str, top: int, config) -> list:
         # 16-80 min where the LLAMAS curve says the 10-min floor binds for
         # everything to r = 21.5, and the plan held 9 SNe instead of ~20.
         exp_then = llamas_exposure_minutes(mag_then)
+        note = (f"phase {dt_then:+.1f} d at {target_date}; "
+                f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
+                f"{exp_then:.0f} min"
+                if math.isfinite(dt_then) else "phase unknown")
+        if kind == "warmup":
+            # P0 = mandatory; the "warm-up" prefix is what the site's planner
+            # bridge turns into the warmup keyword (scheduled first, at the
+            # start of its window).
+            priority, note = "P0", "warm-up (bright TNS SN Ia); " + note
+        elif r.name in hedged:
+            priority, note = "P1", "ZTF slot (hedge); " + note
+        else:
+            priority = "P1" if i < 6 else "P2"
         items.append({
             "name": str(name), "ra": float(r["ra"]), "dec": float(r["dec"]),
             "mag": round(float(mag_then), 2), "band": "r", "mag_kind": "point",
-            "priority": "P1" if i < 6 else "P2", "instrument": "LLAMAS",
+            "priority": priority, "instrument": "LLAMAS",
             "exposure_minutes": round(exp_then, 1),
-            "notes": (f"phase {dt_then:+.1f} d at {target_date}; "
-                      f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
-                      f"{exp_then:.0f} min"
-                      if math.isfinite(dt_then) else "phase unknown"),
+            "notes": note,
         })
     if skipped:
         logger.warning("%d candidate(s) had no peak_mag and were skipped", skipped)
@@ -127,11 +187,16 @@ def main(argv=None) -> int:
                     help="comma-separated Boyd standards to ladder (optional)")
     ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
+    ap.add_argument("--min-ztf", type=int, default=0,
+                    help="stage at least this many ZTF-only objects (hedge)")
+    ap.add_argument("--no-warmups", action="store_true",
+                    help="leave out the warm-up rows of candidates.csv")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     from orchestrator.config import LLAMAS_CONFIG
-    items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG)
+    items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG,
+                        min_ztf=args.min_ztf, warmups=not args.no_warmups)
     res = post(args.api, args.key, "/v1/targets", items)
     ok = sum(1 for x in res if x.get("status") == "ok")
     for x in res:

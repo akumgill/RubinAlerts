@@ -232,12 +232,17 @@ MIN_SUB_EXPOSURES = 3          # the CR-rejection triplet is the floor
 
 
 def split_subexposures(total_minutes, max_sub_sec: int = MAX_SUB_EXPOSURE_SEC,
-                       min_n: int = MIN_SUB_EXPOSURES) -> tuple:
+                       min_n: int = None) -> tuple:
     """Total integration -> (n_exposures, seconds each), rounded to 10 s.
 
     Splits by COUNT, keeping each sub-exposure at or under ``max_sub_sec``,
     with at least ``min_n`` so cosmic rays can always be median-filtered.
+    ``min_n`` defaults to LLAMASConfig.sub_exposures (the triplet), so the
+    package, the site and the scheduler split a visit the same way.
     """
+    if min_n is None:
+        from orchestrator.config import LLAMAS_CONFIG
+        min_n = int(LLAMAS_CONFIG.sub_exposures)
     try:
         total_sec = float(total_minutes) * 60.0
     except (TypeError, ValueError):

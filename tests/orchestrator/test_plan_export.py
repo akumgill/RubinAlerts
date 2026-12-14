@@ -34,7 +34,8 @@ def test_submitter_subexposure_spec_survives_to_sheets():
 def test_subexposure_derived_from_total_when_unspecified():
     # No submitter spec -> a cosmic-ray split is derived from the 30-min total.
     csv = plan_export.observing_csv(_dash())
-    assert "x300s" in csv          # split_exposure default 300 s subs
+    # the scheduler's split: the CR triplet, 900 s cap -> 3 x 600 s
+    assert "3x600s" in csv
 
 
 def test_all_three_formats_render():

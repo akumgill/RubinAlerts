@@ -171,8 +171,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("standards", help="CSV/JSON of standards (name, ra, dec, mag)")
     ap.add_argument("--api", required=True, help="API base URL")
-    ap.add_argument("--key", required=True,
-                    help="bearer key — its program owns the pseudo-targets")
+    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
+                    help="bearer key — its program owns the pseudo-targets "
+                         "(default: $MAGNETS_API_KEY)")
     ap.add_argument("--names", default=None,
                     help="comma-separated subset to enqueue (e.g. GD71,GD153); "
                          "default: the whole file")
@@ -202,6 +203,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="print the submission items without POSTing")
     args = ap.parse_args(argv)
+    if not args.key and not args.dry_run:
+        ap.error("give --key or set MAGNETS_API_KEY")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     items = build_pseudo_targets(select_names(load_standards(args.standards),

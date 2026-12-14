@@ -574,6 +574,34 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   (port 8903): top 25 -> 20 withdrew amdy, allh, akmk, akgi, akzy; back to 25
   re-queued them; run sheet identical to the package except amdy's backup
   row, as on prod. Suite 586 passed, 4 skipped.
+- **e07ef9a deployed: db_on_disk false.** /healthz at 15:38 UT says the DB
+  folder is not a mount point, so the disk is mounted somewhere other than
+  /app/data (or the check is wrong there). Fix in the Render dashboard: Disks
+  mount path /app/data, or DB_PATH=<mount>/queue.db. Until then every deploy
+  still empties the queue. The LDSS3 targets Akum saw on prod are the demo
+  seed (api/seed.py: Villar/Dong 26B LDSS3 list, loaded on any empty DB when
+  SEED_DEMO=1), back after every wipe. Advised: SEED_DEMO=0, saved with the
+  mount fix (one restart), then one restage. The landing view is fine: the
+  page snaps to the next calendar night (Dec 15 LLAMAS today), but at 00:00
+  UT Dec 16, mid-night, it moves to Jan 12; send the pinned link
+  /?date=2026-12-15&instrument=LLAMAS.
+- **One-command restage: scripts/restage_prod.py** (Akum asked to be out of
+  the loop). `python scripts/restage_prod.py nights/dec15_cuts_stage` runs
+  tabletop_night --replace, upload_selection_night and run_sheet with the
+  settings in <stage-dir>/stage.yaml (night_dir, date, top, standards,
+  exclude, compare_to; notes.yaml and prod_check/ by convention), checks
+  /healthz first (warns if db_on_disk is false), then says whether the run
+  sheet changed since the last restage and whether it matches compare_to.
+  Key: $MAGNETS_API_KEY, else $STUBBS_KEY, else the *Stubbs* group in
+  ~/.magnets_credentials (GROUPS_JSON object or shell lines). It reaches the
+  scripts through MAGNETS_API_KEY in their environment; all four scripts
+  (tabletop_night, upload_selection_night, run_sheet, enqueue_standards) now
+  default --key to that variable, so no key on a command line and nothing for
+  conda run to echo. Claude does not run it against prod (live key); Akum
+  runs it. nights/dec15_cuts_stage/stage.yaml written (git-ignored).
+  tests/orchestrator/test_restage_prod.py (10). Unattended (launchd after
+  the 09:30 selection) was discussed and not set up: it needs Full Disk
+  Access and would restage the observing queue without anyone choosing.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

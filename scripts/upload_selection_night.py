@@ -353,7 +353,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("night_dir", help="e.g. nights/wide/ut20260818")
     ap.add_argument("--api", help="API base URL, e.g. http://localhost:8000")
-    ap.add_argument("--key", help="bearer API key for --api mode")
+    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
+                    help="bearer API key for --api mode (default: "
+                         "$MAGNETS_API_KEY, which keeps it off the command line)")
     ap.add_argument("--db", help="write straight into this SQLite file (local dev)")
     ap.add_argument("--backfilled", action="store_true",
                     help="mark this night as a retrospective re-run (fits use "

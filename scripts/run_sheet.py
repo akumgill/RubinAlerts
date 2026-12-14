@@ -397,7 +397,8 @@ def main(argv=None) -> int:
     ap.add_argument("--date", required=True, help="night (local date) YYYY-MM-DD")
     ap.add_argument("--instrument", default="LLAMAS")
     ap.add_argument("--api")
-    ap.add_argument("--key")
+    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
+                    help="bearer key (default: $MAGNETS_API_KEY, which keeps it off the command line)")
     ap.add_argument("--plan-json", help="saved preview (full night only)")
     ap.add_argument("--from", dest="from_ut",
                     help="re-plan from this UT (HH:MM) or 'now'")

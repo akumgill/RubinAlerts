@@ -364,7 +364,8 @@ def main(argv=None) -> int:
     ap.add_argument("--night-dir", required=True, help="nights/wide/utYYYYMMDD")
     ap.add_argument("--date", required=True, help="the tabletop night, YYYY-MM-DD")
     ap.add_argument("--api", required=True)
-    ap.add_argument("--key", required=True)
+    ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
+                    help="bearer key (default: $MAGNETS_API_KEY, which keeps it off the command line)")
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--standards", default="",
                     help="comma-separated Boyd standards to ladder (optional)")
@@ -385,6 +386,8 @@ def main(argv=None) -> int:
                          "of this script staged that this run did not (your "
                          "program's only; targets added by hand stay)")
     args = ap.parse_args(argv)
+    if not args.key:
+        ap.error("give --key or set MAGNETS_API_KEY")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     from orchestrator.config import LLAMAS_CONFIG

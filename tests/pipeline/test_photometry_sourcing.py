@@ -105,3 +105,55 @@ def test_fetch_and_fit_logs_blackout(caplog):
         rt.fetch_and_fit(None, cands, mjd_now=61265,
                          fetch_ztf=False, fetch_atlas=False)
     assert any("PHOTOMETRY BLACKOUT" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# ATLAS for candidates without a Rubin light curve. The ATLAS batch used to be
+# built only from Rubin light curves, so ZTF-only candidates never got ATLAS
+# forced photometry and were fit on Fink-ZTF alerts alone (Dec 15 run: 134 of
+# 341 had <= 4 points).
+# ---------------------------------------------------------------------------
+
+def test_atlas_targets_from_broker_mags_picks_bright_with_coords():
+    cands = pd.DataFrame([
+        {"diaObjectId": "bright", "ra": 10.0, "dec": -5.0, "brightest_mag": 19.2},
+        {"diaObjectId": "faint", "ra": 11.0, "dec": -5.0, "brightest_mag": 20.4},
+        {"diaObjectId": "queued", "ra": 12.0, "dec": -5.0, "brightest_mag": 18.0},
+        {"diaObjectId": "nocoord", "ra": np.nan, "dec": -5.0, "brightest_mag": 18.0},
+        # brightest_mag wins over a fainter last magnitude
+        {"diaObjectId": "order", "ra": 13.0, "dec": -5.0, "brightest_mag": 19.9,
+         "magnitude": 20.3},
+        # falls back to the next column when brightest_mag is missing
+        {"diaObjectId": "fallback", "ra": 14.0, "dec": -5.0, "brightest_mag": np.nan,
+         "magnitude": 19.0},
+    ])
+    got = rt.atlas_targets_from_broker_mags(cands, skip_ids={"queued"}, mag_cut=20.0)
+    assert [d for d, _, _ in got] == ["bright", "order", "fallback"]
+    assert got[0] == ("bright", 10.0, -5.0)
+
+
+class _RecordingAtlas:
+    targets = None
+
+    def __init__(self, *a, **k):
+        pass
+
+    def fetch_batch_photometry(self, targets, mjd_min=None):
+        _RecordingAtlas.targets = list(targets)
+        return {}
+
+
+def test_ztf_only_bright_candidate_goes_to_atlas(monkeypatch):
+    monkeypatch.setattr(rt, "AtlasClient", _RecordingAtlas, raising=False)
+    monkeypatch.setattr(rt, "HAS_ATLAS", True)
+    cands = pd.DataFrame([
+        {"diaObjectId": "123456", "ra": 10.0, "dec": -5.0, "brightest_mag": 22.0,
+         "rubin_dia_object_id": "123456", "ztf_oid": None},          # faint Rubin
+        {"diaObjectId": "329.79_1.36", "ra": 329.79, "dec": 1.36, "brightest_mag": 19.1,
+         "rubin_dia_object_id": None, "ztf_oid": "ZTF26aaa"},        # bright ZTF-only
+        {"diaObjectId": "330.00_1.00", "ra": 330.0, "dec": 1.0, "brightest_mag": 20.4,
+         "rubin_dia_object_id": None, "ztf_oid": "ZTF26bbb"},        # faint ZTF-only
+    ])
+    rt.fetch_and_fit(_RecordingFink(), cands, mjd_now=61265,
+                     fetch_ztf=False, fetch_atlas=True)
+    assert [d for d, _, _ in _RecordingAtlas.targets] == ["329.79_1.36"]

@@ -1433,6 +1433,44 @@ DEFAULT_ALLOCATIONS = 'ref/allocations_example.yaml'
 RATE_REF_MINUTES = 45.0
 
 
+# Broker magnitude columns, best first, for picking ATLAS targets that have no
+# Rubin light curve to judge brightness from.
+_BROKER_MAG_COLUMNS = ('brightest_mag', 'peak_mag', 'magnitude', 'last_mag',
+                       'meanmag')
+
+
+def atlas_targets_from_broker_mags(candidates_df, skip_ids=(),
+                                   mag_cut=None):
+    """ATLAS forced-photometry targets judged on broker-reported magnitudes.
+
+    The ATLAS batch was built only from Rubin light curves, so ZTF-only
+    candidates (the bright 18-20.5 mag ones, where ATLAS helps most) never got
+    ATLAS photometry. Their light curves were Fink-ZTF alerts alone: in the
+    Dec 15 run 134 of 341 had at most 4 points and failed the
+    5-points-at-S/N>5 gate. Returns [(did, ra, dec)] for candidates not in
+    ``skip_ids`` whose brightest broker magnitude is below ``mag_cut``.
+    """
+    mag_cut = ATLAS_BRIGHT_MAG_CUT if mag_cut is None else mag_cut
+    skip = {str(d) for d in skip_ids}
+    out = []
+    for _, row in candidates_df.iterrows():
+        did = str(row['diaObjectId'])
+        if did in skip:
+            continue
+        mag = np.nan
+        for col in _BROKER_MAG_COLUMNS:
+            v = pd.to_numeric(row.get(col), errors='coerce') if col in row.index else np.nan
+            if pd.notna(v):
+                mag = float(v)
+                break
+        ra = pd.to_numeric(row.get('ra'), errors='coerce')
+        dec = pd.to_numeric(row.get('dec'), errors='coerce')
+        if np.isfinite(mag) and mag < mag_cut and pd.notna(ra) and pd.notna(dec):
+            out.append((did, float(ra), float(dec)))
+            skip.add(did)
+    return out
+
+
 def _atlas_filter_to_nJy(by_filter):
     """Convert ATLAS per-filter photometry dict to unified nJy DataFrame.
 
@@ -1719,6 +1757,16 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                       chain='phot:fink',
                       note=f'{fink_empty} empty, {n_no_rubin} ZTF-only not queried')
 
+    # ZTF-only (and any other no-Rubin-light-curve) candidates: judge
+    # brightness on the broker magnitudes instead.
+    if fetch_atlas:
+        queued = {d for d, _, _ in bright_for_atlas} | {str(d) for d in fink_data}
+        extra = atlas_targets_from_broker_mags(candidates_df, skip_ids=queued)
+        if extra:
+            logger.info("ATLAS: +%d candidates without a Rubin light curve "
+                        "(broker mag < %.1f)", len(extra), ATLAS_BRIGHT_MAG_CUT)
+            bright_for_atlas = bright_for_atlas + extra
+
     # ---- Batch ATLAS for bright candidates ----
     atlas_data = {}  # did -> DataFrame (nJy format)
     if fetch_atlas and bright_for_atlas and HAS_ATLAS:
@@ -1736,6 +1784,9 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                          len(atlas_data), len(bright_for_atlas))
         except Exception as e:
             logger.warning("ATLAS batch fetch failed: %s", e)
+        funnel.register(candidates_df)
+        funnel.record('photometry: ATLAS forced photometry', list(atlas_data),
+                      inp=[d for d, _, _ in bright_for_atlas], chain='phot:atlas')
     elif fetch_atlas and not bright_for_atlas:
         logger.info("ATLAS: no candidates brighter than %.1f mag — skipping",
                      ATLAS_BRIGHT_MAG_CUT)

@@ -395,6 +395,28 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   preview JSON (minus tier labels), the run sheet and the whole request
   package against the pre-change baseline. One catch: an empty tier printed
   "(3rd Priority)" in the TeX; `_priority_phrase` now blanks it.
+- **One warm-up, not three** (Dec 14, Akum: two of the three were +16 and +18 d,
+  and do the standards not check the same things?). They mostly do:
+  throughput, the S/N calculator at G ~ 18, extinction and the GUI sequence.
+  Only a supernova on a galaxy tests extraction against host light, the
+  quicklook on a known answer and the two-image acquisition where the result
+  can be checked; one visit covers that. Scheduled: 3 warm-ups 12 SNe, 2 -> 13,
+  1 -> 13 (the freed 19 min is idle before the 04:49 WDFS leg; same at top 35),
+  0 -> 14. `tabletop_night.py --max-warmups N` (default 1) keeps the N nearest
+  peak: SN 2026alag (+5 d). Plan now 18 visits, 6.1 h: alag, 12 Rubin + AT
+  2026amjw (ZTF, r 20.2, 3x240 s at airmass 1.56), 4 WDFS legs at the same
+  times; ~34 min of slack before 04:49 (holds LTT1020); reserve 44 min.
+  plan_options' baseline is now 1 warm-up: fast readout or 1x600 -> 15, 2x300,
+  WDFS 5 min, no LTT1020 or no warm-ups -> 14 (WDFS 5 min gained nothing with
+  3 warm-ups); floor 7 or 5 -> 15. Package rebuilt (26 files, 16 finders);
+  3-warm-up zip at scratchpad/Stubbs_Magellan_1215_2026.prev3_3warmups.zip.
+  run_tonight still tags 3 candidates (WARMUP_N); staging picks from them.
+- **Correction: the 10-min floor binds to r ~ 22.3, not 21.5** (entry above,
+  "floor binds to r=21.5", and the plan doc said the same). 21.4 is where
+  Chris's per-pixel S/N 5 curve crosses 10 min; our target, S/N 10 per
+  10-px bin, is 0.4x that curve. Calculator: r 18.9 0.3 min, 20.3 1.2,
+  21.4 4.2, 22.2 8.7, 22.6 12.9, 23.0 20.5. The plan's exposures were right;
+  only prose was wrong (doc, a comment in tabletop_night.py).
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

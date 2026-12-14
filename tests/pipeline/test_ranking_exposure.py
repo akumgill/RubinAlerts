@@ -114,6 +114,28 @@ def test_tabletop_exclude_vetted_out_targets():
     assert list(picked.index) == [1, 2]
 
 
+def test_tabletop_stages_the_warm_up_nearest_peak():
+    """--max-warmups N keeps the N warm-ups nearest peak on the target night
+    (default one); None keeps them all; science rows are never warm-ups."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "tabletop_night", os.path.join(os.path.dirname(__file__), "..", "..",
+                                       "scripts", "tabletop_night.py"))
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    df = pd.DataFrame({
+        "tns_name": ["SN 2026ajdq", "SN 2026alag", "SN 2026ajya", "AT 2026sci"],
+        "delta_t": [18.0, -5.0, 16.0, 0.0],
+        "keywords": ["mandatory; warmup"] * 3 + [""]})
+    assert tt.DEFAULT_MAX_WARMUPS == 1
+    assert list(tt.pick_warmups(df, 1).tns_name) == ["SN 2026alag"]
+    assert list(tt.pick_warmups(df, 2).tns_name) == ["SN 2026alag", "SN 2026ajya"]
+    assert len(tt.pick_warmups(df, None)) == 3
+    assert len(tt.pick_warmups(df, 0)) == 0
+    # two days later: alag |-5+2| = 3, ajya 18, ajdq 20
+    assert list(tt.pick_warmups(df, 3, shift_days=2).tns_name) == [
+        "SN 2026alag", "SN 2026ajya", "SN 2026ajdq"]
+
+
 def test_bridge_marks_p0_warmups():
     from types import SimpleNamespace as NS
     from api.scheduler_bridge import _keywords_for

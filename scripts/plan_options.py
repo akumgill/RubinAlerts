@@ -47,7 +47,7 @@ class Option:
     readout_seconds: float = None   # None = LLAMASConfig's (67 s, the GUI's)
     std_minutes: float = 10.0
     mid_standard: bool = True
-    warmups: int = 3
+    warmups: int = 1                 # staged: one, nearest peak (Dec 14)
     min_ztf: int = 0
 
 
@@ -55,9 +55,8 @@ def queue_rows(night_dir, date, top, standards, bins, opt, config, exclude=()):
     tt = _load("tabletop_night")
     es = _load("enqueue_standards")
     items = tt.build_items(night_dir, date, top, config, min_ztf=opt.min_ztf,
-                           warmups=opt.warmups > 0, exclude=exclude)
-    wu = [i for i in items if i["notes"].startswith("warm-up")][:opt.warmups]
-    items = wu + [i for i in items if not i["notes"].startswith("warm-up")]
+                           warmups=opt.warmups > 0, exclude=exclude,
+                           max_warmups=opt.warmups)
     if standards:
         stds = es.select_names(es.load_standards(os.path.join(
             _REPO, "ref", "boyd2025_wdfs_standards.csv")), standards)
@@ -147,10 +146,11 @@ DEFAULT_OPTIONS = [
     Option("1x600 s slow", sub_exposures=1),
     Option("3x200 s slow, WDFS visits 5 min", std_minutes=5.0),
     Option("3x200 s slow, no mid-night bright standard", mid_standard=False),
+    Option("3x200 s slow, 3 warm-ups (the Dec 13 staging)", warmups=3),
     Option("3x200 s slow, 2 warm-ups", warmups=2),
     Option("3x200 s slow, no warm-ups", warmups=0),
-    Option("2x300 s slow, WDFS 5 min, no mid-night std, 2 warm-ups",
-           sub_exposures=2, std_minutes=5.0, mid_standard=False, warmups=2),
+    Option("2x300 s slow, WDFS 5 min, no mid-night std, no warm-ups",
+           sub_exposures=2, std_minutes=5.0, mid_standard=False, warmups=0),
 ]
 
 

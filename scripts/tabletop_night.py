@@ -81,6 +81,27 @@ def _is_warmup(row) -> bool:
     return "warmup" in str(row.get("keywords") or "").replace("-", "").lower()
 
 
+# One warm-up by default (Akum, 2026-12-14). The standards already check
+# throughput, the S/N calculator at G ~ 18, extinction and the GUI sequence;
+# what only a supernova on a galaxy adds (extraction against host light, the
+# quicklook on a known answer, the two-image acquisition where the result can
+# be seen) one visit covers. On Dec 15 a second warm-up fits no extra
+# supernova and a third costs one.
+DEFAULT_MAX_WARMUPS = 1
+
+
+def pick_warmups(df, n, shift_days=0.0):
+    """The ``n`` warm-up rows of ``df`` nearest peak on the target night
+    (|delta_t + shift_days|): near peak the Ia features are clearest for the
+    known-answer check. ``n=None`` keeps them all."""
+    import pandas as pd
+    wu = df[df.apply(_is_warmup, axis=1)]
+    if n is None:
+        return wu
+    dt = pd.to_numeric(wu.get("delta_t"), errors="coerce") + shift_days
+    return wu.loc[dt.abs().sort_values(na_position="last").index[:max(0, n)]]
+
+
 def _name_key(v) -> str:
     return str(v).replace(" ", "").upper()
 
@@ -158,7 +179,7 @@ def pick_rows(df, top: int, min_ztf: int = 0, usable=None):
 
 def build_items(night_dir: str, target_date: str, top: int, config,
                 min_ztf: int = 0, warmups: bool = True,
-                exclude=()) -> list:
+                exclude=(), max_warmups=DEFAULT_MAX_WARMUPS) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"),
                      dtype={"diaObjectId": str, "object_id": str})
@@ -185,7 +206,7 @@ def build_items(night_dir: str, target_date: str, top: int, config,
                                         config) >= need)
     rows = [(r, "science", i) for i, (_, r) in enumerate(picked.iterrows())]
     if warmups:
-        wu = df[df.apply(_is_warmup, axis=1)]
+        wu = pick_warmups(df, max_warmups, shift)
         rows = [(r, "warmup", -1) for _, r in wu.iterrows()] + rows
     items, skipped = [], 0
     for r, kind, i in rows:
@@ -206,7 +227,7 @@ def build_items(night_dir: str, target_date: str, top: int, config,
         # candidates.csv's exposure_minutes, which is the pipeline's LDSS3C
         # model (45 min at r = 20, x2.5/mag): on the Dec 15 dry run that asked
         # 16-80 min where the LLAMAS curve says the 10-min floor binds for
-        # everything to r = 21.5, and the plan held 9 SNe instead of ~20.
+        # everything to r ~ 22.3, and the plan held 9 SNe instead of ~20.
         exp_then = llamas_exposure_minutes(mag_then)
         note = (f"phase {dt_then:+.1f} d at {target_date}; "
                 f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
@@ -263,6 +284,9 @@ def main(argv=None) -> int:
                     help="reserve a slot for this many ZTF-only objects (a hedge)")
     ap.add_argument("--no-warmups", action="store_true",
                     help="leave out the warm-up rows of candidates.csv")
+    ap.add_argument("--max-warmups", type=int, default=DEFAULT_MAX_WARMUPS,
+                    help="stage at most this many warm-ups, nearest peak first "
+                         f"(default {DEFAULT_MAX_WARMUPS})")
     ap.add_argument("--exclude", default="",
                     help="comma-separated names to leave out (vetted out by "
                          "eye); the next-ranked rows fill the --top count")
@@ -272,7 +296,8 @@ def main(argv=None) -> int:
     from orchestrator.config import LLAMAS_CONFIG
     items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG,
                         min_ztf=args.min_ztf, warmups=not args.no_warmups,
-                        exclude=[n for n in args.exclude.split(",") if n.strip()])
+                        exclude=[n for n in args.exclude.split(",") if n.strip()],
+                        max_warmups=args.max_warmups)
     res = post(args.api, args.key, "/v1/targets", items)
     ok = sum(1 for x in res if x.get("status") == "ok")
     for x in res:

@@ -403,6 +403,30 @@ def test_partial_ladder_is_flagged_by_the_real_preview(client):
         assert any("LADDER" in w for w in plan["warnings"]), plan["warnings"]
 
 
+def test_preview_carries_the_run_sheets_shorten_to(client):
+    """LLAMAS science visits carry the run sheet's "Shorten to" so the site's
+    plan table can show it; a bright target gets a shorter spec, a faint one
+    "no", and an airmass-ladder leg (a standard) none."""
+    from core.snr_etc import shorten_exposure
+    client.post("/v1/targets", headers=STUBBS, json=[
+        {"name": "BRIGHT", "ra": 60.0, "dec": -30.0, "mag": 18.0,
+         "priority": "P1", "instrument": "LLAMAS", "exposure_minutes": 10},
+        {"name": "FAINT", "ra": 75.0, "dec": -30.0, "mag": 22.8,
+         "priority": "P1", "instrument": "LLAMAS", "exposure_minutes": 15}])
+    plan = client.get("/v1/plan/preview?date=2026-12-15&instrument=LLAMAS",
+                      headers=STUBBS).json()
+    got = {e["target"]: e for e in plan["timeline"]}
+    assert {"BRIGHT", "FAINT"} <= set(got), list(got)
+    b = got["BRIGHT"]
+    assert b["shorten_to"] == shorten_exposure(
+        "science", 18.0, b["n_exp"], b["exp_sec"])[0]
+    assert b["shorten_to"] not in ("no", "--", None)
+    assert got["FAINT"]["shorten_to"] == "no"
+    for name, e in got.items():
+        if "@am" in name:
+            assert e["shorten_to"] is None
+
+
 def test_reserved_slot_is_separate_from_priority(client, tmp_path):
     """``reserved`` books a fixed slot at any tier; P0 (an interrupt) always
     holds one; a plain P1 does not. Upserts without the field keep it."""

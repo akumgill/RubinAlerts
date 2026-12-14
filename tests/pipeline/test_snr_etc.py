@@ -63,3 +63,19 @@ def test_split_exposure_for_cosmic_rays():
     assert snr_etc.split_exposure(8.0, 600) == (1, 600)
     # non-positive -> zero sub-exposures.
     assert snr_etc.split_exposure(0.0) == (0, snr_etc.DEFAULT_SUB_EXPOSURE_SEC)
+
+
+def test_shorten_exposure_is_the_run_sheets_rule():
+    """One rule, two surfaces: the site's "Shorten to" and the run sheet's
+    column come from the same function (2x the calculator, >=3 min, same
+    frame count, 10-s steps; "no" when it saves under 2 min)."""
+    from scripts.run_sheet import shortest_exposure
+    assert shortest_exposure is snr_etc.shorten_exposure
+    assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("3 x 60 s", 7.0)
+    assert snr_etc.shorten_exposure("science", 22.6, 3, 250) == ("no", 0.0)
+    assert snr_etc.shorten_exposure("wdfs", 18.0, 3, 200) == ("--", 0.0)
+    assert snr_etc.shorten_exposure("science", float("nan"), 3, 200) == ("no", 0.0)
+    # never below the 3-min floor, whatever the calculator says
+    got, _ = snr_etc.shorten_exposure("science", 16.0, 3, 600)
+    n, per = got.split(" x ")
+    assert int(n) * int(per.rstrip(" s")) >= 60 * snr_etc.SHORTEN_MIN_MINUTES

@@ -417,6 +417,14 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   10-px bin, is 0.4x that curve. Calculator: r 18.9 0.3 min, 20.3 1.2,
   21.4 4.2, 22.2 8.7, 22.6 12.9, 23.0 20.5. The plan's exposures were right;
   only prose was wrong (doc, a comment in tabletop_night.py).
+- **"Shorten to" on the site, not just the run sheet.** Akum looked for it on
+  the site (the plan doc implied it was there). The rule moved from
+  run_sheet.py to `core.snr_etc.shorten_exposure` (run_sheet re-imports it);
+  `/v1/plan/preview` timeline entries carry `shorten_to` (LLAMAS science and
+  warm-ups; None for WDFS legs and LDSS3); the plan table has a "Shorten to"
+  column after Exp; the CSV export gains a `shorten_to` column and the print
+  sheet "(late: 3x60s)". Local check: all 18 visits match the package run
+  sheet, and the regenerated run sheet is byte-identical to it.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

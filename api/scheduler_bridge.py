@@ -360,6 +360,19 @@ def preview_plan(service, date: str, moon: str = None,
             out["latest_start"] = _hhmm(we - visit_min * u.min)
         return out
 
+    def _shorten_to(tgt, e):
+        """The run sheet's "Shorten to" for this visit (LLAMAS only: the rule
+        is twice the LLAMAS S/N calculator's time): "3 x 60 s", "no" (faint,
+        never shortened) or None (a standard, or another instrument)."""
+        if instrument != "LLAMAS" or "@am" in (tgt.name or ""):
+            return None
+        from core.snr_etc import shorten_exposure
+        kind = ("warm-up" if "warmup" in (getattr(tgt, "keywords", None) or [])
+                else "science")
+        # the plan's rounded magnitude, as the run sheet reads it
+        mag = round(tgt.mag, 1) if math.isfinite(tgt.mag) else None
+        return shorten_exposure(kind, mag, e.n_exp, e.exp_sec)[0]
+
     timeline = []
     for e in plan.scheduled:
         tgt = e.target
@@ -385,6 +398,7 @@ def preview_plan(service, date: str, moon: str = None,
                         else round((e.end - e.start).to_value("min"), 1),
             "airmass": None if not math.isfinite(e.airmass) else round(e.airmass, 2),
             "n_exp": e.n_exp, "exp_sec": e.exp_sec,
+            "shorten_to": _shorten_to(tgt, e),
             **_window(tgt, e.charged_minutes),
         })
 

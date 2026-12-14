@@ -812,6 +812,7 @@ function renderPlan() {
       <td class="num">${win}</td><td class="num">${best}</td>
       <td class="num">${e.mag == null ? "—" : esc(e.mag)}</td>
       <td class="num">${e.exp_min == null ? "—" : Math.round(e.exp_min) + "m"}</td>
+      <td class="num">${shortenCell(e.shorten_to)}</td>
       <td>${windowFlag(t.window_flag, t.window_note)}</td></tr>`;
   };
   const tl = DATA.plan.timeline || [];
@@ -833,7 +834,15 @@ function renderPlan() {
   });
   rows.push(...mids.slice(k).map(stdRow), ...stds.filter((s) => s.role === "end").map(stdRow));
   $("planbody").innerHTML = rows.join("") ||
-    `<tr><td colspan="9" style="color:var(--faint)">nothing scheduled for this instrument yet</td></tr>`;
+    `<tr><td colspan="10" style="color:var(--faint)">nothing scheduled for this instrument yet</td></tr>`;
+}
+
+// The run sheet's "Shorten to" (rule 4): "3 x 60 s" -> "3×60 s"; "no" for a
+// faint target that is never shortened; a dash for standards and LDSS3.
+function shortenCell(v) {
+  if (v == null || v === "--") return "—";
+  if (v === "no") return `<span class="noshort" title="faint: never shorten">no</span>`;
+  return esc(String(v).replace(" x ", "×"));
 }
 
 // Minutes after 12:00 UT, so a night's times sort in order across midnight.
@@ -855,7 +864,7 @@ function stdRow(s) {
     <td colspan="2"><span class="stdtag">bright standard</span></td>
     <td class="num">—</td><td class="num">${best}</td>
     <td class="num">${s.vmag == null ? "—" : "V " + esc(Number(s.vmag).toFixed(1))}</td>
-    <td class="num">1×60s</td><td><span class="stdtag">flux calibration</span></td></tr>`;
+    <td class="num">1×60s</td><td class="num">—</td><td><span class="stdtag">flux calibration</span></td></tr>`;
 }
 
 // ---- overflow bench --------------------------------------------------

@@ -118,3 +118,28 @@ def test_sheets_list_the_planners_bright_standards_in_time_order():
     # nothing scheduled: no standards either
     plan["timeline"] = []
     assert plan_export.plan_rows(plan) == []
+
+
+def test_shorten_to_reaches_the_csv_and_the_print_sheet():
+    """The site's "Shorten to" (run sheet rule 4) is carried into the CSV as
+    its own column and into the print sheet as "(late: ...)"; "no" stays a
+    plain "no" in the CSV and adds nothing to the print sheet."""
+    dash = _dash({"n_exposures": 3, "exposure_seconds": 200})
+    plan = dash["plan"]
+    plan["timeline"][0]["shorten_to"] = "3 x 60 s"
+    plan["timeline"].append(
+        {"utc": "05:00-05:30", "target": "SN-B", "program": "CfA-Villar",
+         "tier": "P1", "ra": 20.0, "dec": -5.0, "mag": 22.6, "exp_min": 13,
+         "shorten_to": "no"})
+    rows = plan_export.observing_csv(dash).splitlines()
+    header = rows[0].split(",")
+    col = header.index("shorten_to")
+    assert header[col + 1] == "note"
+    assert rows[1].split(",")[col] == "3x60s"
+    assert rows[2].split(",")[col] == "no"
+    txt = plan_export.observing_text(dash)
+    assert "3x200s (late: 3x60s)" in txt
+    assert "late: no" not in txt and "(late:" not in txt.split("SN-B")[1]
+    # older plans (no field) and standards leave it empty
+    assert plan_export._shorten_text(None) == ""
+    assert plan_export._shorten_text("--") == ""

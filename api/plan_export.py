@@ -50,6 +50,14 @@ def _windows_by_name(dash: dict) -> dict:
     return {t["name"]: t for t in dash.get("targets", [])}
 
 
+def _shorten_text(v) -> str:
+    """The run sheet's "Shorten to" ("3 x 60 s") as '3x60s'; "no" stays;
+    empty for standards and plans without the field."""
+    if not v or v == "--":
+        return ""
+    return "no" if v == "no" else str(v).replace(" x ", "x").replace(" s", "s")
+
+
 def _exp_spec(t: dict, total_min) -> str:
     """Sub-exposure breakdown 'N×Ys'. Uses the submitter's spec (n_exposures ×
     exposure_seconds) when given — so a group's requested cadence isn't lost —
@@ -179,14 +187,15 @@ def observing_csv(dash: dict) -> str:
     # real freedom the observer works within (reorder as conditions dictate).
     w.writerow(["seq", "nominal_utc", "target", "program", "tier",
                 "observable_start", "observable_end", "best_utc", "min_airmass",
-                "when", "ra_deg", "dec_deg", "mag", "exp_min", "exp_spec", "note"])
+                "when", "ra_deg", "dec_deg", "mag", "exp_min", "exp_spec",
+                "shorten_to", "note"])
     for row in plan_rows(plan):
         if row[0] == "std":
             s = row[1]
             w.writerow(["", _std_when(s), s.get("name", ""), "", "STD",
                         "", "", s.get("utc") or "", s.get("airmass") or "",
                         "bright flux standard (planner)", s.get("ra", ""),
-                        s.get("dec", ""), s.get("vmag", ""), 1, STD_SPEC,
+                        s.get("dec", ""), s.get("vmag", ""), 1, STD_SPEC, "",
                         "V magnitude; calibration, not a queue target"])
             continue
         _, i, e = row
@@ -197,6 +206,7 @@ def observing_csv(dash: dict) -> str:
                     t.get("window_note", ""), e.get("ra", ""), e.get("dec", ""),
                     e.get("mag", ""), e.get("exp_min", ""),
                     _exp_spec(t, e.get("exp_min")),
+                    _shorten_text(e.get("shorten_to")),
                     notes.get(e.get("target", ""), "")])
     return buf.getvalue()
 
@@ -249,6 +259,9 @@ def observing_text(dash: dict) -> str:
         exp = "" if e.get("exp_min") is None else f"{int(e['exp_min'])}m"
         note = t.get("window_note", "")
         spec = _exp_spec(t, e.get("exp_min"))     # N×Ys sub-exposure breakdown
+        short = _shorten_text(e.get("shorten_to"))
+        if short and short != "no":
+            spec = f"{spec} (late: {short})" if spec else f"late: {short}"
         if spec:
             note = f"{spec} · {note}" if note else spec
         extra = notes.get(e.get("target", ""), "")

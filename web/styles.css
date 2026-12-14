@@ -226,3 +226,4 @@ td.readonly-note{color:var(--faint);font-size:.74rem;}
 .night.mock .no{color:var(--copper);font-style:italic;}
 .night .nmock{position:absolute;top:.15rem;right:.3rem;font-family:var(--mono);
   font-size:.55rem;letter-spacing:.06em;color:var(--copper);opacity:.9;}
+.noshort{color:var(--faint);}

@@ -183,6 +183,24 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Claude desktop scheduled task `rubinalerts-nightly-selection` at 09:30. Not
   launchd: TCC blocks a launchd bash from ~/Documents ("Operation not
   permitted") unless bash gets Full Disk Access.
+- **Daily selection: why nights/nightly was empty, first run (Dec 14).** The
+  task had not failed. It was created Dec 13 19:35 EST, after that day's
+  09:30, so its first due run is Dec 14 09:30 (0 runs, no lastRunAt). One
+  real risk: it is the only scheduled task saved without a permission mode
+  (the other three are pinned to auto), so it starts in whatever mode was last
+  used in ~/Documents/GitHub. In default mode `bash scripts/nightly_selection.sh`
+  matches no allow rule and the unattended run would wait for an approval.
+  Only Akum can pin it (task page, Edit). It also needs the Mac awake with
+  the app open at 09:30. Hand run 08:01-08:58 UT, 57 min (the prompt says
+  25-45), MJD 61388, exit 0: nights/nightly/ut20261214 (194 candidates, 68
+  Rubin + 126 ZTF), runs.txt, 4th line of funnel_history.jsonl. Code was
+  b3f826a-dirty (w_hostpos, before w_cuts). Rubin 4,944 objects -> 1,569 at
+  r <= 22.5 (550 in the Dec 13 runs) -> 1,013 after z -> 300 at the fit cap
+  -> 68 fit; ZTF 980 -> 868 -> 728 P(SN) -> 126 fit. FUNNEL SHIFT on the
+  fit cap (kept 30% of Rubin vs 100%): 713 Rubin objects got no fit. Today's
+  09:30 run is the same UT night, so it overwrites ut20261214 and the log and
+  adds a second history line for 2026-12-14 (with the complete Dec 13/14
+  Rubin night; the hand run started before it ended).
 - **Plan model after reading the LLAMAS cookbook** (1c1c492, 904b59f):
   - Readout: SLOW 60 s / 2.6 e- is the science mode, FAST 10 s / 12 e- is
     for centering. `LLAMASConfig.sub_exposures = 3`, `readout_seconds = 60`;

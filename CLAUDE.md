@@ -107,8 +107,11 @@ loop — R17 Baade docstring, R3 state path, R8 quartile docs, etc. See
 1. ~~**ALeRCE-ZTF wide-sky reuse**~~ — DONE: `query_fresh_sn_candidates`
    (time-filtered SQL, fixing the arbitrary-slice bug) feeds wide mode;
    class tags carried (`alerce_class`), Galactic-plane screen.
-2. ~~**ANTARES proxy coalescing**~~ — DONE: `effective_prob` chain
-   (mean_ia_prob → sn_score → proxy), `prob_source`, `needs_classification`.
+2. ~~**ANTARES proxy coalescing**~~ — DONE: `effective_prob` chain, now
+   (2026-12-13) P(SN) for both surveys: sn_score → mean_ia_prob (only where
+   no SN score) → proxy; a TNS SN type passes at any score, any other TNS
+   type is dropped; P(Ia) is ranking-only (`w_iaspec`). `prob_source`,
+   `needs_classification`.
 3. ~~**Ia-specific probability**~~ — DONE: `w_iaspec` [0.8–1.2] from TNS
    spec-type / ALeRCE SNIa prob / earlySNIa; positive Ia evidence ≥ neutral.
    (CATS is broad taxonomy, carried but not Ia evidence.)
@@ -206,11 +209,13 @@ are other people's action items.
   the fallback. Needs bot_id/bot_name in ~/.tns_credentials.
 - **ANTARES wide-sky query mode** — its client is a DDF-cone search; a
   dec-strip/all-sky query would let ANTARES join wide mode (~1 day).
-- **Pipeline-side cross-night memory** — feed the orchestrator's target
-  ledger back into nightly ranking (`observed_recently` flag / completeness
-  in merit) so run_tonight doesn't re-rank an observed target #1; epoch
-  cadence policy (per-program, on top of phase buckets) is a science
-  decision for the collaboration.
+- ~~**Pipeline-side cross-night memory**~~ — DONE (2026-12-13): one
+  observed-time ledger, `nights/target_ledger.json` (`--target-ledger`,
+  `none` = off), read by run_tonight (Step 6c annotates `ledger_*` /
+  `observed_recently`; satisfied rows move last) and run_nightly. Fill it
+  after a night with `python -m orchestrator record-night --date ...
+  --observations <FITS dir | site export> --candidates <candidates.csv>`.
+  Epoch cadence policy is still a science decision for the collaboration.
 - **Absolute cross-night merit thresholds** once statistics accumulate.
 - **S/N-based exposure + w_mag replacement** — now unblocked; see
   POST-MEETING PRIORITIES #4 (S/N-vs-mag chart coming from the calibration team).

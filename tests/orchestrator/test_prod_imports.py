@@ -180,7 +180,7 @@ def test_core_submodules_import_without_the_pipeline(prod):
              "assert 'core.alert_aggregator' not in sys.modules; "
              "print(shorten_exposure('science', 19.3, 3, 200)[0])")
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "3 x 60 s"
+    assert r.stdout.strip() == "1 x 200 s"
 
 
 def test_api_modules_import_on_prod(prod):

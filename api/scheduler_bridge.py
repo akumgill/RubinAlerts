@@ -413,9 +413,10 @@ def preview_plan(service, date: str, moon: str = None,
         return out
 
     def _shorten_to(tgt, e):
-        """The run sheet's "Shorten to" for this visit (LLAMAS only: the rule
-        is twice the LLAMAS S/N calculator's time): "3 x 60 s", "no" (faint,
-        never shortened) or None (a standard, or another instrument)."""
+        """The run sheet's "Shorten to" for this visit (LLAMAS only: the
+        fewest frames, at the planned frame time, that still give twice the
+        LLAMAS S/N calculator's time): "1 x 200 s", "no" (faint, never
+        shortened) or None (a standard, or another instrument)."""
         if instrument != "LLAMAS" or "@am" in (tgt.name or ""):
             return None
         if _asked(tgt) is not None:

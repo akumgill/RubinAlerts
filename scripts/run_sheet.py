@@ -61,8 +61,10 @@ RULES = [
     "before the visit can finish. For a WDFS leg the latest start is only the "
     "edge of its airmass bin: a few minutes late moves the airmass by about "
     "0.02, so take it anyway.",
-    "Running late: first shorten the bright targets still ahead to their "
-    "'Shorten to' exposure (the header gives the reserve); never shorten one "
+    "Running late: drop frames from the bright targets still ahead, one at a "
+    "time (each saves its exposure plus a ~1 min readout), never below their "
+    "'Shorten to' count and never changing the frame time (the header gives "
+    "the reserve); never shorten one "
     "marked 'no' or a WDFS leg. Still more than about 10 min late after that, "
     "or a target lost: re-plan (command at the bottom).",
     "Never take science with the TCS light not green. CCD light red: stop "
@@ -316,8 +318,9 @@ def _header(plan: dict, date: str, visits: list = ()) -> list:
     reserve = sum(r.get("_saved", 0.0) for r in visits)
     if reserve >= 1:
         lines.append(
-            f"Reserve if running late: about {reserve:.0f} min, by cutting the "
-            f"bright targets to their 'Shorten to' exposure (rule 4).")
+            f"Reserve if running late: about {reserve:.0f} min, by dropping "
+            f"frames from the bright targets down to their 'Shorten to' count "
+            f"(rule 4).")
     for w in plan.get("warnings") or []:
         lines.append(f"WARNING: {w}")
     for u in plan.get("done_unmatched") or []:

@@ -67,11 +67,14 @@ def test_split_exposure_for_cosmic_rays():
 
 def test_shorten_exposure_is_the_run_sheets_rule():
     """One rule, two surfaces: the site's "Shorten to" and the run sheet's
-    column come from the same function (2x the calculator, >=3 min, same
-    frame count, 10-s steps; "no" when it saves under 2 min)."""
+    column come from the same function (frames dropped, frame time kept,
+    down to the fewest giving 2x the calculator and >=3 min; "no" when
+    nothing can be dropped or it saves under 2 min)."""
     from scripts.run_sheet import shortest_exposure
     assert shortest_exposure is snr_etc.shorten_exposure
-    assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("3 x 60 s", 7.0)
+    assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.7)
+    # one frame can never be cut
+    assert snr_etc.shorten_exposure("warm-up", 17.6, 1, 600) == ("no", 0.0)
     assert snr_etc.shorten_exposure("science", 22.6, 3, 250) == ("no", 0.0)
     assert snr_etc.shorten_exposure("wdfs", 18.0, 3, 200) == ("--", 0.0)
     assert snr_etc.shorten_exposure("science", float("nan"), 3, 200) == ("no", 0.0)
@@ -79,3 +82,7 @@ def test_shorten_exposure_is_the_run_sheets_rule():
     got, _ = snr_etc.shorten_exposure("science", 16.0, 3, 600)
     n, per = got.split(" x ")
     assert int(n) * int(per.rstrip(" s")) >= 60 * snr_etc.SHORTEN_MIN_MINUTES
+    # the frame time never changes, only the count
+    assert int(per.rstrip(" s")) == 600
+    got, _ = snr_etc.shorten_exposure("science", 18.0, 4, 30)
+    assert got == "no" or int(got.split(" x ")[0]) * 30 >= 180

@@ -98,19 +98,27 @@ def split_exposure(net_minutes, sub_exposure_sec=DEFAULT_SUB_EXPOSURE_SEC):
 
 
 # The 10-min exposure floor is padding on a bright target: the S/N calculator
-# asks for far less. Running late, the driver may cut a bright target back to
-# twice the calculator's time (S/N ~14 per binned element in dark time, ~12
-# under the grey moon), never below 3 min, keeping the frame count. A cut that
-# saves under 2 min is not worth making and shows as "no". Used by the run
-# sheet's "Shorten to" column and the site's plan table (LLAMAS only).
+# asks for far less. Running late, the driver may cut a bright target back,
+# but only by DROPPING FRAMES, never by changing the frame time: each SLOW
+# readout costs about a minute, so a dropped frame saves its exposure plus a
+# readout, and the frame time stays what the run sheet and the headers say.
+# The floor is the fewest frames that still give twice the calculator's time
+# (S/N ~14 per binned element in dark time, ~12 under the grey moon), at
+# least 3 min and at least one frame. A cut that saves under 2 min is not
+# worth making and shows as "no". Used by the run sheet's "Shorten to" column
+# and the site's plan table (LLAMAS only).
 SHORTEN_ETC_FACTOR = 2.0
 SHORTEN_MIN_MINUTES = 3.0
 SHORTEN_MIN_SAVING = 2.0
+SLOW_READOUT_SEC = 60.0         # LLAMAS SLOW readout: 50 s measured, the
+                                # manual says ~1 min, the GUI estimates 67 s
 
 
 def shorten_exposure(kind, mag, n_exp, exp_sec):
-    """("3 x 60 s", minutes saved) for a bright warm-up or science visit, or
-    ("no", 0.0) when it cannot safely be shortened, ("--", 0.0) for standards.
+    """("1 x 200 s", minutes saved) for a bright warm-up or science visit: the
+    fewest frames, at the planned frame time, it may be cut to. ("no", 0.0)
+    when it cannot safely be shortened, ("--", 0.0) for standards. Minutes
+    saved count each dropped frame's exposure and its readout.
     ``kind`` is "warm-up", "science", or anything else (a standard)."""
     if kind not in ("warm-up", "science"):
         return "--", 0.0
@@ -120,9 +128,12 @@ def shorten_exposure(kind, mag, n_exp, exp_sec):
     etc, _ = snr_exposure_minutes(float(mag))
     if not math.isfinite(etc):
         return "no", 0.0
-    total = max(SHORTEN_MIN_MINUTES, SHORTEN_ETC_FACTOR * etc)
-    per = int(math.ceil(total * 60.0 / int(n_exp) / 10.0)) * 10
-    saved = (int(n_exp) * int(exp_sec) - int(n_exp) * per) / 60.0
+    n_exp, exp_sec = int(n_exp), int(exp_sec)
+    need = max(SHORTEN_MIN_MINUTES, SHORTEN_ETC_FACTOR * etc) * 60.0
+    keep = max(1, int(math.ceil(need / exp_sec - 1e-9)))
+    if keep >= n_exp:
+        return "no", 0.0
+    saved = (n_exp - keep) * (exp_sec + SLOW_READOUT_SEC) / 60.0
     if saved < SHORTEN_MIN_SAVING:
         return "no", 0.0
-    return f"{int(n_exp)} x {per} s", round(saved, 1)
+    return f"{keep} x {exp_sec} s", round(saved, 1)

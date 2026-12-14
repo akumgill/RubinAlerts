@@ -51,7 +51,7 @@ def _windows_by_name(dash: dict) -> dict:
 
 
 def _shorten_text(v) -> str:
-    """The run sheet's "Shorten to" ("3 x 60 s") as '3x60s'; "no" stays;
+    """The run sheet's "Shorten to" ("1 x 200 s") as '1x200s'; "no" stays;
     empty for standards and plans without the field."""
     if not v or v == "--":
         return ""

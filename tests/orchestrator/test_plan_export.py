@@ -126,7 +126,7 @@ def test_shorten_to_reaches_the_csv_and_the_print_sheet():
     plain "no" in the CSV and adds nothing to the print sheet."""
     dash = _dash({"n_exposures": 3, "exposure_seconds": 200})
     plan = dash["plan"]
-    plan["timeline"][0]["shorten_to"] = "3 x 60 s"
+    plan["timeline"][0]["shorten_to"] = "1 x 200 s"
     plan["timeline"].append(
         {"utc": "05:00-05:30", "target": "SN-B", "program": "CfA-Villar",
          "tier": "P1", "ra": 20.0, "dec": -5.0, "mag": 22.6, "exp_min": 13,
@@ -135,10 +135,10 @@ def test_shorten_to_reaches_the_csv_and_the_print_sheet():
     header = rows[0].split(",")
     col = header.index("shorten_to")
     assert header[col + 1] == "note"
-    assert rows[1].split(",")[col] == "3x60s"
+    assert rows[1].split(",")[col] == "1x200s"
     assert rows[2].split(",")[col] == "no"
     txt = plan_export.observing_text(dash)
-    assert "3x200s (late: 3x60s)" in txt
+    assert "3x200s (late: 1x200s)" in txt
     assert "late: no" not in txt and "(late:" not in txt.split("SN-B")[1]
     # older plans (no field) and standards leave it empty
     assert plan_export._shorten_text(None) == ""

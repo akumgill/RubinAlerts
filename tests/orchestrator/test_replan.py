@@ -166,14 +166,16 @@ def test_replan_counts_a_taken_leg_toward_the_ladder(client):
 
 
 def test_run_sheet_shorten_column_only_on_bright_targets():
-    """Running late, the driver cuts bright targets back toward the S/N
-    calculator's time (twice it, at least 3 min, three frames kept); faint
-    targets show 'no', standards '--', and the header gives the reserve."""
+    """Running late, the driver drops frames from bright targets, keeping
+    the frame time, down to the fewest that give twice the S/N calculator's
+    time (at least 3 min, at least one frame); faint targets show 'no',
+    standards '--', and the header gives the reserve, readouts included."""
     from scripts.run_sheet import (shortest_exposure, build_rows, _header,
                                    RULES)
-    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("3 x 60 s", 7.0)
+    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.7)
+    assert shortest_exposure("science", 21.2, 3, 200) == ("2 x 200 s", 4.3)
     assert shortest_exposure("science", 22.6, 3, 250) == ("no", 0.0)
-    # a cut that saves under 2 min is not offered
+    # twice the calculator needs all three frames: nothing to drop
     assert shortest_exposure("science", 21.4, 3, 200)[0] == "no"
     assert shortest_exposure("wdfs", 18.0, 3, 200) == ("--", 0.0)
     assert shortest_exposure("science", None, 3, 200) == ("no", 0.0)
@@ -188,9 +190,9 @@ def test_run_sheet_shorten_column_only_on_bright_targets():
             "standards": [{"name": "LTT1020", "role": "mid", "utc": "04:42",
                            "vmag": 11.52}]}
     visits, _ = build_rows(plan)
-    assert [v["shorten"] for v in visits] == ["3 x 60 s", "no", "--"]
+    assert [v["shorten"] for v in visits] == ["1 x 200 s", "no", "--"]
     head = " ".join(_header(plan, "2026-12-15", visits))
-    assert "Reserve if running late: about 7 min" in head
+    assert "Reserve if running late: about 9 min" in head
     assert "Do not shorten" not in " ".join(RULES)
 
 

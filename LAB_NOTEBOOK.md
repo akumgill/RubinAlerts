@@ -735,6 +735,14 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     Akum: the request PDF is housekeeping only (Chris confirmed we observe
     ourselves, so nobody at LCO works from it); the run sheet is the night's
     document. Test in test_request_package_finders; 620 passed.
+  - "Shorten to" now DROPS FRAMES and keeps the frame time (Akum's call):
+    3 x 200 s goes to 1 x 200 s, not 3 x 60 s. Each SLOW readout is ~1 min
+    (SLOW_READOUT_SEC = 60), so 3 x 60 s spent as long reading out as
+    exposing. The floor is the fewest frames giving max(3 min, 2 x ETC), at
+    least one. Dec 15: alag, amom, akzd, amnp to 1 x 200 s (8.7 min each),
+    amas and ameh to 2 x 200 s (4.3 min each), allh still "no"; reserve 43
+    min (was 36, which counted no readouts). Same function feeds the site's
+    plan table (core.snr_etc.shorten_exposure). 620 passed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

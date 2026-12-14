@@ -540,6 +540,17 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Also: `conda run` prints the expanded command on failure, so a failing
   prod command shows the API key in the terminal. Use `conda activate` +
   python for key-bearing commands.
+- **Plan doc rev 351 matches the new plan** (Akum asked). Bottom line (14
+  Rubin SNe, 6.3 h), night table (Block A 01:52-04:29 with eight SNe, 14 min
+  slack, amnp at 05:09), exposures (171303963715960857 3x300 s; 5-min floor
+  would fit 16 instead of 14, plan_options with MIN_EXPOSURE_MINUTES=5;
+  Shorten-to reserve ~35 min), budget, target table (akfw, akgi,
+  171303963715960857 in; amdy, amjw out), "Why these targets" now explains
+  w_hostpos/w_cuts with the P(Ia) fractions, rank table, backups (prod order:
+  amjw, akmk, amau, ambd, ambc, amro, akwg, amdy), (d) and (e) reworded, new
+  decision (g) "the score change", options table recomputed
+  (nights/dec15_cuts_stage/options.md). Ops tab: two Dec 13 vetting lines
+  got a "since Dec 14 the score does this" sentence.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

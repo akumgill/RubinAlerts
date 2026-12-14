@@ -187,6 +187,10 @@ def _parse_tsv(text: str) -> list[dict]:
 def lookup(ra: float, dec: float) -> dict:
     """Host association + photo-z for one transient. Raises LookupFailed."""
     sources = _ls_sources(ra, dec, SEARCH_RADIUS_ARCSEC)
+    if not sources:
+        # Not one Tractor source in a 60" box is a coverage hole (survey
+        # edge, bright-star mask), not a hostless transient.
+        return {"status": "no_coverage", "z_phot": math.nan, "z_phot_err": math.nan}
     host = choose_host(ra, dec, sources)
     if host is None:
         return {"status": "hostless", "z_phot": math.nan, "z_phot_err": math.nan}

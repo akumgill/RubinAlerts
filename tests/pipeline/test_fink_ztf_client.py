@@ -59,7 +59,7 @@ def test_fetch_fresh_sn_applies_wide_cuts(monkeypatch):
 
     client = FinkZTFClient()
     monkeypatch.setattr(client, "query_sn_candidates",
-                        lambda finkclass, n=1000: canned.copy())
+                        lambda finkclass, n=1000, **window: canned.copy())
 
     out = client.fetch_fresh_sn_candidates(
         mjd_now=mjd_now, days_back=15, max_mag=21.5, dec_max=22.0,
@@ -70,6 +70,42 @@ def test_fetch_fresh_sn_applies_wide_cuts(monkeypatch):
     # prior-spectroscopy signal from Fink's d:tns
     assert out.loc[0, "tns_type"] == "SN Ia"
     assert bool(out.loc[0, "tns_classified"]) is True
+
+
+def test_fetch_fresh_sn_reads_the_whole_window(monkeypatch):
+    """Each class is read over [mjd_now - days_back, mjd_now + 1], not as its
+    newest 1000 alerts (which reach back only ~6 days for 'SN candidate'),
+    and an object's freshness and brightness use all of its alerts."""
+    def jd(mjd):
+        return mjd + _JD_TO_MJD
+    # One object, three alerts: best Ia score on an old faint alert, the
+    # newest alert is recent, the brightest is in between.
+    canned = pd.DataFrame([
+        {"i:objectId": "obj", "i:jd": jd(61236), "i:magpsf": 21.0, "i:fid": 1,
+         "i:ra": 100.0, "i:dec": -10.0, "d:snn_snia_vs_nonia": 0.95},
+        {"i:objectId": "obj", "i:jd": jd(61245), "i:magpsf": 19.2, "i:fid": 2,
+         "i:ra": 100.0, "i:dec": -10.0, "d:snn_snia_vs_nonia": 0.6},
+        {"i:objectId": "obj", "i:jd": jd(61260), "i:magpsf": 19.8, "i:fid": 2,
+         "i:ra": 100.0, "i:dec": -10.0, "d:snn_snia_vs_nonia": 0.7},
+    ])
+    seen = {}
+
+    def fake_query(finkclass, n=1000, startdate=None, stopdate=None):
+        seen.update(n=n, startdate=startdate, stopdate=stopdate)
+        return canned.copy()
+
+    client = FinkZTFClient()
+    monkeypatch.setattr(client, "query_sn_candidates", fake_query)
+    out = client.fetch_fresh_sn_candidates(
+        mjd_now=61262.0, days_back=20, max_mag=20.5, dec_max=22.0,
+        classes=("SN candidate",))
+    assert seen["startdate"] == "2026-07-21 00:00:00"   # MJD 61242
+    assert seen["stopdate"] == "2026-08-11 00:00:00"    # MJD 61263
+    assert seen["n"] > 1000
+    assert len(out) == 1
+    assert out.loc[0, "ia_score"] == 0.95              # best score kept
+    assert out.loc[0, "mjd"] == 61260                  # newest alert
+    assert out.loc[0, "magnitude"] == 19.2             # brightest alert
 
 
 # ---------------------------------------------------------------------------

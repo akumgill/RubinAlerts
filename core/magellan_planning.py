@@ -905,10 +905,48 @@ def compute_moon_penalty(separation_deg, illumination, moon_alt=None):
     return penalty
 
 
+def moon_phase_from_illumination(illum) -> str:
+    """'dark' / 'grey' / 'bright' from the moon's illuminated fraction
+    (same thresholds as run_tonight's orchestrator hand-off)."""
+    try:
+        illum = float(illum)
+    except (TypeError, ValueError):
+        return 'grey'
+    if not np.isfinite(illum):
+        return 'grey'
+    return 'dark' if illum < 0.25 else 'grey' if illum < 0.65 else 'bright'
+
+
+def llamas_exposure_minutes(peak_mag, delta_t=None, redshift=None,
+                            moon_illumination=0.0):
+    """LLAMAS exposure (minutes) per target, as the orchestrator will charge it.
+
+    Calls ``orchestrator.normalize.estimate_llamas_exposure``: Chris's S/N
+    curve (binned S/N 10, 10-min floor, moon multiplier), with the peak
+    magnitude faded to tonight by ``delta_t``. Falls back to the proposal
+    table / magnitude scaling only where the magnitude is missing.
+    """
+    from orchestrator.normalize import estimate_llamas_exposure
+    mags = np.atleast_1d(np.asarray(peak_mag, dtype=float))
+    n = len(mags)
+
+    def _arr(x):
+        if x is None:
+            return np.full(n, np.nan)
+        return np.broadcast_to(np.asarray(x, dtype=float), (n,))
+    dts, zs = _arr(delta_t), _arr(redshift)
+    moon = moon_phase_from_illumination(moon_illumination)
+    out = np.array([estimate_llamas_exposure(z, m, moon, delta_t=dt)[0]
+                    for m, dt, z in zip(mags, dts, zs)], dtype=float)
+    return out if np.ndim(peak_mag) else float(out[0])
+
+
 def estimate_exposure_time(peak_mag, moon_illumination=0.0, airmass=1.2):
     """Estimate spectroscopic exposure time for SN classification.
 
-    Based on LDSS3C at Magellan with 1" seeing, targeting S/N~20.
+    Based on LDSS3C at Magellan with 1" seeing, targeting S/N~20. Superseded
+    for ranking by :func:`llamas_exposure_minutes` (2026-12-13); kept for the
+    LDSS3 output path.
 
     Parameters
     ----------
@@ -1118,14 +1156,21 @@ def filter_observable_targets(targets_df, obs_date,
         out['moon_illumination'] = np.nan
         out['moon_penalty'] = 1.0
 
-    # Exposure time estimates
+    # Exposure time: the LLAMAS S/N ETC, through the function the orchestrator
+    # schedules with, so the ranking's time cost (merit_rate / score_rate) is
+    # the time the plan will charge. The LDSS3C model (estimate_exposure_time)
+    # put every target fainter than r ~ 21.5 at its 180-min cap, ~15x the ETC,
+    # which cut faint Rubin targets' rank by ~3x (2026-12-13 funnel scan).
     if include_exposure and 'peak_mag' in targets_df.columns:
         moon_illum = out['moon_illumination'].iloc[0] if include_moon else 0.0
-        out['exposure_minutes'] = estimate_exposure_time(
+        z_col = next((c for c in ('z_best', 'redshift') if c in targets_df.columns),
+                     None)
+        out['exposure_minutes'] = llamas_exposure_minutes(
             targets_df['peak_mag'].values,
-            moon_illumination=moon_illum,
-            airmass=optimal_airmass
-        )
+            delta_t=(targets_df['delta_t'].values
+                     if 'delta_t' in targets_df.columns else None),
+            redshift=targets_df[z_col].values if z_col else None,
+            moon_illumination=moon_illum)
     else:
         out['exposure_minutes'] = np.nan
 

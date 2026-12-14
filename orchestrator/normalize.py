@@ -470,6 +470,7 @@ def load_from_rubinalerts(path: str, max_targets: int = 30,
     elif 'merit_score' in df.columns:
         mask = mask & (df['merit_score'] > 0) & np.isfinite(df['merit_score'])
 
+    all_rows = df
     df = df[mask].copy()
 
     if df.empty:
@@ -539,6 +540,11 @@ def load_from_rubinalerts(path: str, max_targets: int = 30,
     # Sort by ranking merit descending, limit to max_targets
     if merit_col in df.columns:
         df = df.sort_values('_rank_merit', ascending=False)
+    from core import funnel
+    funnel.record(f'orchestrator: load top {max_targets} (finite RA/Dec, merit > 0)',
+                  df.head(max_targets), inp=all_rows, chain='orchestrator',
+                  drops={'merit <= 0 or no coordinates': all_rows[~mask],
+                         f'ranked below {max_targets}': df.iloc[max_targets:]})
     df = df.head(max_targets)
 
     # Resolve name column

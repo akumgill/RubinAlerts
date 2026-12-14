@@ -986,3 +986,12 @@ def test_nan_and_fail_strings_are_not_cross_matches():
     sel = select_wide_candidates(out.reset_index().assign(
         brightest_mag=19.5, last_mjd=MJD_NOW - 3, z_phot=0.2), MJD_NOW)
     assert list(sel['diaObjectId']) == ['a']          # only the real VSX star goes
+
+
+def test_milliquas_quasar_is_screened_but_xray_only_is_not():
+    """SIMBAD returns 'Fail' for every LSST alert, so Milliquas is the AGN
+    screen that works for Rubin."""
+    df = make_payload(3, milliquas_type_xm=['QX', 'X', ''],
+                      ra=[150.0, 150.1, 150.2])
+    out = select_wide_candidates(df, MJD_NOW)
+    assert sorted(out['diaObjectId']) == ['obj1', 'obj2']

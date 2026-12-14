@@ -137,14 +137,24 @@ class FinkZTFClient(FinkLSSTClient):
     # Discovery — /api/v1/latests by Fink classification
     # ------------------------------------------------------------------
     def query_sn_candidates(self, finkclass: str = "SN candidate",
-                            n: int = 1000) -> Optional[pd.DataFrame]:
+                            n: int = 1000, startdate: Optional[str] = None,
+                            stopdate: Optional[str] = None
+                            ) -> Optional[pd.DataFrame]:
         """Most-recent ``n`` alerts of a given Fink class via ``/api/v1/latests``.
 
         ``finkclass`` is one of :data:`SN_FINK_CLASSES` (or any label from
-        ``/api/v1/classes``). Returns the raw Fink frame (one row per object's
-        latest alert) or None on transport error.
+        ``/api/v1/classes``). With ``startdate``/``stopdate``
+        ("YYYY-MM-DD HH:MM:SS", UTC) the newest ``n`` alerts inside that
+        window are returned. Without a window, 1000 'SN candidate' alerts
+        reach back only ~6 days (2026-12-13). Returns the raw Fink frame or
+        None on transport error.
         """
-        data = self._post("/api/v1/latests", {"class": finkclass, "n": n})
+        payload = {"class": finkclass, "n": n}
+        if startdate:
+            payload["startdate"] = startdate
+        if stopdate:
+            payload["stopdate"] = stopdate
+        data = self._post("/api/v1/latests", payload)
         if data is None:
             return None
         df = pd.DataFrame(data)
@@ -155,7 +165,7 @@ class FinkZTFClient(FinkLSSTClient):
                                   max_mag: float = 21.5, dec_max: float = 22.0,
                                   min_ia_score: float = 0.0,
                                   classes=SN_FINK_CLASSES,
-                                  n_per_class: int = 1000) -> pd.DataFrame:
+                                  n_per_class: int = 50000) -> pd.DataFrame:
         """Fresh SN candidates from the live ZTF stream, wide-mode selection.
 
         Pulls each SN class from ``/latests``, dedups by objectId (keeping the
@@ -168,9 +178,25 @@ class FinkZTFClient(FinkLSSTClient):
         detection), ia_score, sn_score, fink_class. Empty (not None) if the
         query worked but nothing survives the cuts.
         """
+        from astropy.time import Time
+        from core import funnel
+
+        def _utc(mjd):
+            return Time(mjd, format="mjd").to_datetime().strftime("%Y-%m-%d %H:%M:%S")
+        window = {"startdate": _utc(mjd_now - days_back),
+                  "stopdate": _utc(mjd_now + 1.0)}
         frames = []
         for cls in classes:
-            df = self.query_sn_candidates(finkclass=cls, n=n_per_class)
+            df = self.query_sn_candidates(finkclass=cls, n=n_per_class, **window)
+            capped = df is not None and len(df) >= n_per_class
+            if capped:
+                logger.warning("Fink-ZTF class %r hit the %d-alert cap; the "
+                               "window is truncated to its newest alerts",
+                               cls, n_per_class)
+            funnel.record(f"fink-ztf class {cls}", 0 if df is None else len(df),
+                          survey="ztf", chain=f"ztfclass:{cls}", unit="alerts",
+                          note=(f"hit the {n_per_class}-alert cap" if capped else
+                                "query failed" if df is None else ""))
             if df is not None and len(df):
                 df = self._normalize_columns(df)
                 df["fink_class"] = cls
@@ -194,18 +220,33 @@ class FinkZTFClient(FinkLSSTClient):
                            if "tns" in cat.columns else "")
         cat["tns_classified"] = cat["tns_type"].astype(bool) & (cat["tns_type"] != "")
 
-        # Dedup by object, keeping the row with the best Ia score.
+        # Dedup by object, keeping the row with the best Ia score. A 30-day
+        # window holds several alerts per object, so freshness and brightness
+        # come from all of them: the newest detection and the brightest one.
+        grp = cat.groupby("objectId")
+        newest = grp["mjd"].max()
+        brightest = grp["magnitude"].min()
         cat = (cat.sort_values("ia_score", ascending=False, na_position="last")
                   .drop_duplicates(subset="objectId", keep="first"))
+        cat["mjd"] = cat["objectId"].map(newest)
+        cat["magnitude"] = cat["objectId"].map(brightest)
 
         n0 = len(cat)
-        mask = (
-            cat["mjd"].ge(mjd_now - days_back)
-            & cat["dec"].le(dec_max)
-            & cat["magnitude"].le(max_mag)
-            & cat["ia_score"].fillna(0.0).ge(min_ia_score)
-        )
+        fresh = cat["mjd"].ge(mjd_now - days_back)
+        dec_ok = cat["dec"].le(dec_max)
+        bright = cat["magnitude"].le(max_mag)
+        ia_ok = cat["ia_score"].fillna(0.0).ge(min_ia_score)
+        mask = fresh & dec_ok & bright & ia_ok
         out = cat[mask].copy()
+        funnel.record("fink-ztf objects (union of classes)", n0, survey="ztf",
+                      chain="ztf:fink")
+        funnel.record(f"fink-ztf fresh, dec <= {dec_max:+.0f}, mag <= {max_mag:.1f}",
+                      len(out), survey="ztf", chain="ztf:fink",
+                      drops={"stale": int((~fresh).sum()),
+                             "dec": int((fresh & ~dec_ok).sum()),
+                             f"fainter than {max_mag:.1f}":
+                                 int((fresh & dec_ok & ~bright).sum()),
+                             "Ia score": int((fresh & dec_ok & bright & ~ia_ok).sum())})
         logger.info("Fink-ZTF fresh SN: %d raw -> %d after cuts "
                     "(days_back<=%.0f, dec<=%.0f, mag<=%.1f, ia>=%.2f)",
                     n0, len(out), days_back, dec_max, max_mag, min_ia_score)

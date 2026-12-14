@@ -459,7 +459,7 @@ class FinkLSSTClient(BaseBrokerClient):
         if stopdate:
             payload["stopdate"] = stopdate
         data = self._post("/api/v1/tags", payload)
-        if not data:
+        if data is None:  # transport/HTTP error; [] is a valid empty answer
             return None
         df = pd.DataFrame(data)
         logger.info("Fink tag '%s': %d results", tag, len(df))

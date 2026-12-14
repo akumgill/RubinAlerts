@@ -64,6 +64,43 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     turns the lookup off.
   - COSMOS: 11 of the 12 multi-night objects get a host z; the rising one
     (...927931987, r 21.05) is 1.2" from a SER host at z_phot 0.17 +- 0.04.
+  Pushed to fork as 3247d7f.
+- **r <= 22.5 + Milliquas** (Akum's call): `WIDE_MAX_MAG` 21.5 -> 22.5. The
+  proposal's 21.5 is where the LDSS3C model hits its 180-min cap; on the
+  LLAMAS ETC r 21.5 is ~5 min and z = 0.4 peaks at r 22.4. Fink's SIMBAD xm
+  is 'Fail' for every LSST alert, so Milliquas (QABKNL letters) is the AGN
+  screen: 163 Rubin objects. Run nights/dec15_r225: 116 Rubin + 356 ZTF fit,
+  75 in candidates.csv (35 Rubin), 17 scheduled (10 Rubin). NOT staged.
+- **Funnel scan + stage ledger** (`core/funnel.py`): every run writes
+  `funnel.json` (per stage: in/out/drop reasons, rubin/ztf/both) into the
+  night dir, appends to `nights/funnel_history.jsonl` (gitignored, per
+  machine) and warns `FUNNEL SHIFT` when a stage's pass rate moves > 25
+  points vs the median of the last 10 same-mode runs. Stages are recorded via
+  module-level `funnel.record` (no-op without an active ledger), so broker
+  clients and `orchestrator.normalize` add their own. `--funnel-history none`
+  writes funnel.json only. `scripts/funnel_history.py` prints it across runs.
+  Scan findings, Rubin 2,825 objects -> 10 scheduled:
+  - Biggest Rubin cuts: brightest <= 22.5 (2,611 -> 550) and the z step
+    (550 -> 116). 321 of the z drops are NO z, not a wrong z: 136 on a
+    pstar > 0.5 point source, 129 no host (checked: 128 inside LS DR10,
+    nearest source median 4"), 56 host without DR8 photo-z. ZTF never needs
+    a z (all <= 20.5), so this rule is the structural Rubin/ZTF asymmetry.
+  - Fixed: Fink-ZTF /latests newest-1000 per class reached back 6 d for
+    'SN candidate' (463 objects vs 847 over 30 d) -> date window, n 50k,
+    newest/brightest over all alerts. ALeRCE DB frozen at MJD 61229.5
+    (Jul 8) -> `newest_object_mjd`, status says stale. Ranking exposure was
+    the LDSS3C model (31/35 Rubin at 180 min -> value-density x0.5 vs ~x1.4
+    for ZTF) -> `llamas_exposure_minutes` = the orchestrator's
+    `estimate_llamas_exposure` (ETC). Empty Fink tag no longer "failed";
+    empty LS box -> `no_coverage`, not `hostless`.
+  - `_mag_weight` only feeds `merit`; the ranking is score_rate, so its
+    21.0 plateau does not order anything.
+  - Open (ranked in the plan doc's "Pipeline queue"): host morphology dead
+    (CDS 404 for PS1/SkyMapper, CfA lacks both -> use LS DR10 type/shape);
+    audit star/long-baseline drops; z for faint Rubin (needs a science
+    call); ZTF cut on P(Ia) but Rubin on P(SN); thin ZTF light curves (135
+    of 356 fail < 5 pts S/N > 5); cross-night memory; build funnel history.
+  - All uncommitted at time of writing; suite 481 passed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

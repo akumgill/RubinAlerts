@@ -56,6 +56,7 @@ from core.magellan_planning import (
 )
 from config import SCORE_CONFIG
 from core.ddf_fields import DDF_FIELDS, is_in_ddf, max_possible_brokers
+from core import funnel
 from core.fink_breaker import (
     FinkBreaker, ACTION_FETCH, ACTION_COOLDOWN, ACTION_PROCEED,
     FINK_MAX_CONSECUTIVE_FAILURES, FINK_MAX_COOLDOWNS, FINK_COOLDOWN_SECONDS,
@@ -479,9 +480,15 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
     frames = []
     for tag in tags:
         result = fink.query_sn_candidates(tag=tag, n=n_query, **window)
-        if result is not None and len(result) >= n_query:
+        capped = result is not None and len(result) >= n_query
+        if capped:
             logger.warning("Fink tag '%s' hit the %d-alert cap; the window is "
                            "truncated to its newest alerts", tag, n_query)
+        funnel.record(f"fink tag {tag}",
+                      0 if result is None else len(result), survey='rubin',
+                      chain=f"tag:{tag}", unit='alerts',
+                      note=(f"hit the {n_query}-alert cap" if capped else
+                            'query failed' if result is None else ''))
         if result is not None and len(result) > 0:
             result['fink_tag'] = tag
             frames.append(result)
@@ -519,7 +526,8 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
                      ('f:xm_gcvs_type', 'gcvs_type_xm'),
                      ('f:xm_vsx_Type', 'vsx_type_xm'),
                      ('f:xm_simbad_otype', 'simbad_otype_xm'),
-                     ('f:xm_gaiadr3_VarFlag', 'gaia_varflag_xm')]:
+                     ('f:xm_gaiadr3_VarFlag', 'gaia_varflag_xm'),
+                     ('f:xm_milliquas_type', 'milliquas_type_xm')]:
         raw[dst] = raw.get(src, pd.Series('', index=raw.index, dtype=object)
                            ).map(_clean_xm)
     raw['gaia_plx'] = _num('f:xm_gaiadr3_Plx')
@@ -539,6 +547,13 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
     # Filter by SN score (object passes if ANY of its alerts scored well)
     raw['_obj_best_score'] = raw['diaObjectId'].map(best_score)
     good = raw[raw['_obj_best_score'] >= min_sn_score].copy()
+    funnel.record('fink objects (union of tags)', int(len(best_score)),
+                  survey='rubin', chain='rubin')
+    funnel.record(f'fink SNN score >= {min_sn_score:.2f}',
+                  int(good['diaObjectId'].nunique()), survey='rubin',
+                  chain='rubin',
+                  drops={'no score': int(best_score.isna().sum()),
+                         'score below cut': int((best_score < min_sn_score).sum())})
 
     # Deduplicate by diaObjectId, keeping the MOST RECENT alert (freshest
     # magnitude/state); per-object best scores are re-attached below.
@@ -566,7 +581,7 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
         return ''
 
     for col in ['tns_name_xm', 'tns_type_xm', 'gcvs_type_xm', 'vsx_type_xm',
-                'simbad_otype_xm', 'gaia_varflag_xm']:
+                'simbad_otype_xm', 'gaia_varflag_xm', 'milliquas_type_xm']:
         good[col] = good['diaObjectId'].map(grp_recent[col].apply(_first_nonblank))
     # Numeric cross-match values: most-recent finite value per object. (Gaia
     # plx/err come from the same catalog match, so they stay consistent.)
@@ -597,10 +612,21 @@ def fetch_fink_candidates(fink, min_sn_score=0.3, n_fetch=500, sky_mode='ddf',
 # Simbad otypes that indicate a persistent nuclear source, not a SN
 _AGN_OTYPE_KEYWORDS = ('qso', 'agn', 'sy1', 'sy2', 'seyfert', 'blazar',
                        'bl lac', 'bllac', 'liner')
+# Milliquas class letters that mean a quasar/AGN (Q type-I QSO, A type-I AGN,
+# B BL Lac, K type-II QSO, N type-II AGN, L lensed QSO). X / R / 2 alone are
+# only X-ray or radio associations and are not screened.
+_MILLIQUAS_AGN_LETTERS = set('QABKNL')
 
 # Wide-mode selection defaults (Stubbs 2026B proposal target space)
 WIDE_DEC_LIMIT = 22.0        # deg; airmass 1.6 at transit from LCO (lat -29.01)
-WIDE_MAX_MAG = 21.5          # proposal: 18.0 <= r <= 21.5
+# Faint limit on an object's brightest detection. The 2026B proposal says
+# 18 <= r <= 21.5, but 21.5 is where the old LDSS3C exposure model (45 min at
+# r = 20, x2.5 per mag) hits its 3-h ceiling. On Chris's LLAMAS curve r = 21.5
+# needs ~5 min (S/N 10 per 10-px bin) and only reaches z ~ 0.28, inside our own
+# z <= 0.4 cut; a z = 0.4 SN Ia peaks at r = 22.4 (~10 min). 22.5 makes the
+# magnitude and redshift cuts agree (Akum, 2026-12-13). Beyond r = 21 the
+# LLAMAS curve is extrapolated.
+WIDE_MAX_MAG = 22.5
 WIDE_MAX_Z = 0.4             # proposal: 0.1 < z < 0.4
 WIDE_HOSTLESS_MAX_MAG = 20.5 # keep no-redshift objects only if clearly bright
 WIDE_FIT_CAP = 150           # max objects sent to per-object photometry+fit
@@ -654,6 +680,8 @@ def select_wide_candidates(df, mjd_now, days_back=30,
         gal_b.loc[coords_ok] = sc.galactic.b.deg
     df = df[(dec_num <= dec_limit) & (gal_b.abs() >= min_gal_b)]
     n_dec = len(df)
+    funnel.record(f'wide dec<={dec_limit:+.0f}, |b|>={min_gal_b:.0f}', df,
+                  chain='rubin')
 
     # 2. Freshness: last alert within days_back (finally makes --days-back
     #    real for the Fink stream; unknown MJD is kept, not fabricated-fresh)
@@ -661,6 +689,8 @@ def select_wide_candidates(df, mjd_now, days_back=30,
                          errors='coerce')
     df = df[(last >= mjd_now - days_back) | last.isna()]
     n_fresh = len(df)
+    funnel.record(f'wide fresh (last alert <= {days_back:.0f} d)', df,
+                  chain='rubin')
 
     # 3. Payload variable/AGN screen (wide-sky stand-in for the DDF catalogs)
     gcvs = _blank('gcvs_type_xm')
@@ -676,15 +706,34 @@ def select_wide_candidates(df, mjd_now, days_back=30,
                   (gaia_var.reindex(df.index, fill_value='') == 'VARIABLE')
     is_agn = otype.reindex(df.index, fill_value='').apply(
         lambda t: any(k in t for k in _AGN_OTYPE_KEYWORDS)).astype(bool)
+    # Fink's SIMBAD match answers 'Fail' for every LSST alert (2026-12-13), so
+    # for Rubin the Milliquas match is the AGN screen that actually works:
+    # it flagged 72 of the r <= 22.5 objects as known quasars/AGN.
+    mq = _blank('milliquas_type_xm').str.upper()
+    is_agn = is_agn | mq.reindex(df.index, fill_value='').apply(
+        lambda t: bool(set(t) & _MILLIQUAS_AGN_LETTERS)).astype(bool)
     with np.errstate(invalid='ignore', divide='ignore'):
         is_star = (plx / plx_err) > 5.0  # significant Gaia parallax
     is_star = is_star.fillna(False)
+    # Drop reasons, first match wins (variable catalogue, then AGN, then star)
+    var_only = is_var_star
+    agn_only = is_agn & ~var_only
+    star_only = is_star & ~(var_only | agn_only)
+    funnel.record('wide variable/AGN/star screen', df[~(is_var_star | is_agn | is_star)],
+                  chain='rubin',
+                  drops={'variable catalogue (GCVS/VSX/Gaia)': df[var_only],
+                         'AGN (Milliquas/SIMBAD)': df[agn_only],
+                         'Gaia parallax > 5 sigma': df[star_only]})
     df = df[~(is_var_star | is_agn | is_star)]
     n_screen = len(df)
 
     # 4. Brightness: the object's brightest detection must be followable
     bmag = pd.to_numeric(df.get('brightest_mag', pd.Series(dtype=float, index=df.index)),
                          errors='coerce')
+    funnel.record(f'wide brightest r <= {max_mag:.1f}', df[bmag <= max_mag],
+                  chain='rubin',
+                  drops={'fainter': df[bmag > max_mag],
+                         'no magnitude': df[bmag.isna()]})
     df = df[bmag <= max_mag]
     n_bright = len(df)
 
@@ -740,12 +789,32 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     keep = ((df['z_best'] <= max_z)
             | (is_photo & ((z_phot - z_phot_err) <= max_z))
             | (df['z_best'].isna() & (bmag <= hostless_max_mag)))
+    gone = df[~keep]
+    no_z = gone['z_best'].isna()
+    host_status = (gone['host_z_status'].fillna('').astype(str)
+                   if 'host_z_status' in gone.columns
+                   else pd.Series('', index=gone.index))
+    z_drops = {
+        f'spec-z > {max_z}': gone[gone['z_source'] == 'tns_specz'],
+        f'photo-z > {max_z} by > 1 sigma': gone[gone['z_source'] == 'legacy_photz'],
+    }
+    for st, label in [('hostless', 'no host in LS DR10'),
+                      ('star_coincident', 'on a star'),
+                      ('host_no_photoz', 'host without DR8 photo-z'),
+                      ('no_coverage', 'outside LS DR10 coverage'),
+                      ('', 'not looked up / lookup failed')]:
+        z_drops[f'no z, r > {hostless_max_mag}: {label}'] = gone[no_z & (host_status == st)]
+    funnel.record(f'wide z <= {max_z} (or no z and r <= {hostless_max_mag})',
+                  df[keep], chain='rubin', drops=z_drops,
+                  note=f'host photo-z lookup: {n_looked} looked up, {n_found} given a z')
     df = df[keep]
     n_z = len(df)
 
     # 6. Cap for per-object runtime, best ML score first
     df = df.sort_values('sn_score', ascending=False)
     dropped = max(0, len(df) - fit_cap)
+    funnel.record(f'wide fit cap {fit_cap}', df.head(fit_cap), chain='rubin',
+                  drops={'over the cap': df.iloc[fit_cap:]})
     df = df.head(fit_cap)
 
     if n_looked:
@@ -796,6 +865,21 @@ def fetch_ztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
 
     status['responded'] = True
     if len(rows) == 0:
+        # An empty answer from a database that stopped updating is not an
+        # empty sky: say so in the broker status.
+        try:
+            newest = db.newest_object_mjd()
+        except Exception:
+            newest = float('nan')
+        if np.isfinite(newest) and newest < mjd_now - days_back:
+            status['error'] = (f'stale: newest object MJD {newest:.1f} '
+                               f'({mjd_now - newest:.0f} d old)')
+            logger.warning("ALeRCE-ZTF database is stale: newest object MJD "
+                           "%.1f, %.0f days before tonight", newest,
+                           mjd_now - newest)
+        funnel.record('alerce-ztf SQL (fresh SN class, dec, baseline)', 0,
+                      survey='ztf', chain='ztf:alerce',
+                      note=status['error'] or '')
         return pd.DataFrame(), status
 
     # Aggregate (object, band) rows -> one row per object
@@ -811,17 +895,23 @@ def fetch_ztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
         alerce_classifier=('alerce_classifier', 'first'),
     ).reset_index()
     g['last_mjd'] = g['firstmjd'] + g['deltajd']
+    funnel.record('alerce-ztf SQL (fresh SN class, dec, baseline)', len(g),
+                  survey='ztf', chain='ztf:alerce')
 
     # Galactic-plane screen (same rationale as select_wide_candidates)
     from astropy.coordinates import SkyCoord
     import astropy.units as u
     sc = SkyCoord(ra=g['ra'].values * u.deg, dec=g['dec'].values * u.deg)
     g = g[np.abs(sc.galactic.b.deg) >= min_gal_b]
+    funnel.record(f'alerce-ztf |b| >= {min_gal_b:.0f}', len(g), survey='ztf',
+                  chain='ztf:alerce')
 
     # Brightness: no redshift available from ALeRCE, so apply the same
     # hostless rule as the Fink path — bright enough to follow blind.
     bmag = pd.to_numeric(g['brightest_mag'], errors='coerce')
     g = g[bmag <= min(max_mag, hostless_max_mag)]
+    funnel.record(f'alerce-ztf brightest <= {min(max_mag, hostless_max_mag):.1f}',
+                  len(g), survey='ztf', chain='ztf:alerce')
 
     # Normalize to the wide-candidate schema (aggregator input)
     g = g.copy()
@@ -897,6 +987,8 @@ def fetch_finkztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
     g = cand.copy()
     sc = SkyCoord(ra=g['ra'].values * u.deg, dec=g['dec'].values * u.deg)
     g = g[np.abs(sc.galactic.b.deg) >= min_gal_b].copy()
+    funnel.record(f'fink-ztf |b| >= {min_gal_b:.0f}', len(g), survey='ztf',
+                  chain='ztf:fink')
 
     # Normalize to the wide-candidate schema (aggregator input) — identical
     # column set to fetch_ztf_wide_candidates so the merge/downstream is uniform.
@@ -1009,6 +1101,14 @@ def _coalesce_effective_prob(screened, min_prob):
         np.where(proxy.notna(), 'antares_proxy', 'none'))
     screened['needs_classification'] = screened['prob_source'] != 'ml'
     before = len(screened)
+    eff = screened['effective_prob']
+    funnel.record(f'effective P >= {min_prob:.2f}', screened[eff >= min_prob],
+                  inp=screened,
+                  drops={'no probability': screened[eff.isna()],
+                         'below cut (pooled mean_ia_prob)':
+                             screened[(eff < min_prob) & ml.notna()],
+                         'below cut (sn_score)':
+                             screened[(eff < min_prob) & ml.isna()]})
     screened = screened[screened['effective_prob'] >= min_prob].copy()
     n_proxy = int((screened['prob_source'] == 'antares_proxy').sum())
     logger.info("After effective P(Ia) >= %.2f: %d (dropped %d; "
@@ -1158,6 +1258,10 @@ def fetch_all_broker_candidates(fink, min_prob=0.3, days_back=30, n_fetch=500,
                                             'Fink-ZTF': finkztf_df})
         logger.info("Wide merge: %d Fink + %d ALeRCE-ZTF + %d Fink-ZTF -> %d unique",
                     len(fink_df), len(ztf_df), len(finkztf_df), len(combined))
+        funnel.record('merge (2" cross-match across brokers)', combined,
+                      inp={'rubin': len(fink_df),
+                           'ztf': len(ztf_df) + len(finkztf_df)},
+                      note='"both" = a Rubin object matched to a ZTF one')
         if len(combined) == 0:
             return pd.DataFrame(), status
 
@@ -1609,6 +1713,11 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                     "(%d empty-OK, %d cooldowns, %d skipped: no Rubin ID)",
                     len(fink_data), len(dia_ids), fink_empty,
                     breaker.cooldowns_used, n_no_rubin)
+        funnel.register(candidates_df)
+        funnel.record('photometry: Fink LSST light curve', list(fink_data),
+                      inp=[d for d in dia_ids if str(d) not in skip_ztf_only],
+                      chain='phot:fink',
+                      note=f'{fink_empty} empty, {n_no_rubin} ZTF-only not queried')
 
     # ---- Batch ATLAS for bright candidates ----
     atlas_data = {}  # did -> DataFrame (nJy format)
@@ -1666,6 +1775,10 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                         ztf_positions, radius_arcsec=2.0).items():
                     ztf_data.setdefault(pid, df)
 
+    if fetch_ztf:
+        funnel.register(candidates_df)
+        funnel.record('photometry: ZTF light curve (Fink-ZTF, ALeRCE)',
+                      list(ztf_data), inp=list(dia_ids), chain='phot:ztf')
     # ---- Photometry coverage guard: 0 light curves is a sourcing failure ----
     n_cov, n_tot = photometry_coverage(dia_ids, fink_data, ztf_data, atlas_data)
     if n_tot > 0 and n_cov == 0:
@@ -1677,8 +1790,12 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
 
     # ---- Pass 2: Combine photometry and fit ----
     results = {}
+    fit_drops = {}  # reason -> [did, ...] for the funnel ledger
+    funnel.register(candidates_df)
     n_salt_rescues = 0  # tier-2 SALT attempts spent (capped at salt_rescue_cap)
     for i, did in enumerate(dia_ids):
+        def _skip(reason, _did=did):
+            fit_drops.setdefault(reason, []).append(_did)
         logger.info("[%d/%d] Fitting %s", i + 1, len(dia_ids), did)
         ra, dec = coord_lookup.get(did, (np.nan, np.nan))
         fink_lc = fink_data.get(did)
@@ -1695,6 +1812,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
             combined = fink_lc  # fallback to Fink-only
         if combined is None or len(combined) == 0:
             logger.warning("  No photometry available — skipping")
+            _skip('no light curve')
             continue
 
         lc_clean = clean_light_curve(combined)
@@ -1714,18 +1832,21 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
             logger.warning("  Too few high-SNR points (%d, need >=%d): %s",
                           n_high_snr, min_snr_points,
                           ', '.join(f"{b}={n}" for b, n in band_counts.items()))
+            _skip(f'< {min_snr_points} points at S/N > 5')
             continue
 
         if n_bands_detected < min_bands:
             logger.warning("  Too few bands (%d, need >=%d): %s",
                           n_bands_detected, min_bands,
                           ', '.join(f"{b}={n}" for b, n in band_counts.items()))
+            _skip(f'< {min_bands} bands at S/N > 5')
             continue
 
         # Quality cut: require data spanning multiple nights (>= 2 day baseline)
         mjd_span = lc_clean['mjd'].max() - lc_clean['mjd'].min()
         if mjd_span < 2.0:
             logger.warning("  Single-epoch event (%.1f day span) — skipping", mjd_span)
+            _skip('< 2 d span')
             continue
 
         # Long-baseline check: a SN's significant detections span weeks-months;
@@ -1741,6 +1862,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
             logger.warning("  Long-lived source (%.0fd detection baseline > %.0fd)"
                            " — likely AGN/variable, skipping", det_span,
                            max_baseline_days)
+            _skip(f'detections span > {max_baseline_days:.0f} d')
             continue
 
         logger.info("  %d pts (%d SNR>5) in %d bands (%.0fd span): %s",
@@ -1801,6 +1923,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                            vil.get('n_bands_fit', 0), par_bands_ok,
                            salt_result.get('status', 'not_run')
                            if salt_result else 'not_run')
+            _skip('no acceptable fit')
             continue
 
         peak_mag = best.get('peak_mag', np.nan)
@@ -1808,6 +1931,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         peak_band = best.get('band', '')
         if not np.isfinite(peak_mag) or not np.isfinite(peak_mjd):
             logger.warning("  Fit converged but peak is NaN — skipping")
+            _skip('no acceptable fit')
             continue
 
         delta_t = mjd_now - peak_mjd
@@ -1815,6 +1939,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         # Sanity cuts on fitted peak
         if peak_mag > 26.0:
             logger.warning("  Unphysical peak mag %.1f (>26) — skipping", peak_mag)
+            _skip('no acceptable fit')
             continue
         # Phase gate matched to the merit timescale (w_time, tau=10d): beyond
         # ~2.5*tau the merit is <~0.05 and the target is spectroscopically
@@ -1823,6 +1948,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         if abs(delta_t) > max_phase_days:
             logger.warning("  Peak too far from now (dt=%.0fd, limit %.0fd) — skipping",
                            delta_t, max_phase_days)
+            _skip(f'peak more than {max_phase_days:.0f} d from tonight')
             continue
 
         # Compute rise time (explosion to peak)
@@ -1846,10 +1972,12 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
             if rise_time > max_rise_time:
                 logger.warning("  Slow riser (%.1f days > %.0f) — likely not SN Ia, skipping",
                               rise_time, max_rise_time)
+                _skip(f'rise > {max_rise_time:.0f} d')
                 continue
             if rise_time < MIN_RISE_TIME:
                 logger.warning("  Unphysical rise time (%.1f days < %.0f) — bad fit, skipping",
                               rise_time, MIN_RISE_TIME)
+                _skip(f'rise < {MIN_RISE_TIME:.0f} d')
                 continue
 
         # Track survey coverage
@@ -1886,6 +2014,8 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         else:
             logger.info("  No good peak fit [%s]", survey_str)
 
+    funnel.record('light-curve quality + fit', list(results), inp=list(dia_ids),
+                  drops=fit_drops)
     return results
 
 
@@ -3307,6 +3437,31 @@ def generate_observing_schedule(plan_df, mjd_now, obs_date, output_path,
     logger.info("Observing schedule: %s", output_path)
 
 
+def _record_orchestrator_funnel(summary, plan):
+    """Funnel stages for the orchestrator: which candidates.csv rows were
+    loaded, which were observable, and which were scheduled."""
+    if plan is None or 'object_id' not in summary.columns:
+        return
+    by_name = summary.assign(_name=summary['object_id'].astype(str).str.strip())
+    by_name = by_name.drop_duplicates('_name').set_index('_name')
+
+    def rows(names):
+        names = [str(n).strip() for n in names if str(n).strip() in by_name.index]
+        return by_name.loc[names]
+    scheduled = [e.target.name for e in getattr(plan, 'scheduled', [])
+                 if getattr(e, 'target', None) is not None]
+    backup = [t.name for t in getattr(plan, 'backup', [])]
+    completed = [t.name for t in getattr(plan, 'completed', [])]
+    not_obs = [x[0].name if isinstance(x, tuple) else getattr(x, 'name', x)
+               for x in getattr(plan, 'not_observable', [])]
+    # Input is the previous 'orchestrator' stage (the top-N load in
+    # orchestrator.normalize).
+    funnel.record('orchestrator: scheduled', rows(scheduled), chain='orchestrator',
+                  drops={'not observable': rows(not_obs),
+                         'already complete (ledger)': rows(completed),
+                         'backup (no time left)': rows(backup)})
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='SN Ia nightly monitoring pipeline for Magellan follow-up',
@@ -3351,7 +3506,7 @@ def main():
 
     # Sky mode: 'ddf' = legacy latest-N alert sampling (DDF-cone secondary
     # brokers); 'wide' = payload-level target-space selection across the whole
-    # Magellan-visible sky (proposal: r<=21.5, z<=0.4, dec<=+22)
+    # Magellan-visible sky (r<=22.5, z<=0.4, dec<=+22; proposal said r<=21.5)
     parser.add_argument('--sky-mode', choices=['ddf', 'wide'], default='ddf',
                         help='Candidate selection mode (default: ddf)')
     parser.add_argument('--max-mag', type=float, default=WIDE_MAX_MAG,
@@ -3365,6 +3520,10 @@ def main():
     parser.add_argument('--fit-cap', type=int, default=WIDE_FIT_CAP,
                         help='Wide mode: max objects sent to photometry+fitting '
                              f'(default: {WIDE_FIT_CAP})')
+    parser.add_argument('--funnel-history', default=funnel.DEFAULT_HISTORY,
+                        help='JSON-lines file each run appends its stage '
+                             'funnel to and is compared with (default '
+                             '%(default)s; "none" to write only funnel.json)')
     parser.add_argument('--no-host-photoz', action='store_true',
                         help='Wide mode: skip our own Legacy Survey host '
                              'photo-z lookup for alerts Fink gave no redshift')
@@ -3438,6 +3597,31 @@ def main():
     logging.getLogger().addHandler(file_handler)
     logger.info("Log file: %s", log_path)
 
+    # Stage ledger: in/out counts per selection stage, Rubin vs ZTF, written to
+    # funnel.json and appended to the history file on every exit path.
+    funnel.start({'mjd': mjd_now, 'obs_date': obs_date,
+                  'sky_mode': args.sky_mode, 'output_dir': night_dir,
+                  'min_prob': args.min_prob, 'days_back': args.days_back,
+                  'max_mag': getattr(args, 'max_mag', None),
+                  'max_z': getattr(args, 'max_z', None),
+                  'dec_limit': getattr(args, 'dec_limit', None),
+                  'fit_cap': getattr(args, 'fit_cap', None),
+                  'host_photoz': not getattr(args, 'no_host_photoz', False),
+                  'argv': ' '.join(sys.argv[1:])})
+    funnel_history = (None if str(args.funnel_history).lower() == 'none'
+                      else args.funnel_history)
+
+    def _finish_funnel():
+        if funnel_history is None:
+            led = funnel.active()
+            if led is not None:
+                for line in led.format_table():
+                    logger.info("  %s", line)
+                led.write(night_dir)
+            funnel.discard()
+            return
+        funnel.finish(night_dir, history_path=funnel_history, log=logger)
+
     # --- Step 1: Connect to Fink ---
     fink = FinkLSSTClient()
     fink_available = fink.available
@@ -3486,6 +3670,7 @@ def main():
 
     if len(candidates) == 0:
         logger.error("No candidates found")
+        _finish_funnel()
         sys.exit(1)
 
     # --- Step 2a: TNS cross-match (identify already-reported transients) ---
@@ -3661,6 +3846,7 @@ def main():
                                 salt_rescue_cap=args.salt_rescue_cap)
     if not fit_results:
         logger.error("No successful fits")
+        _finish_funnel()
         sys.exit(1)
     logger.info("Successful fits: %d / %d", len(fit_results), len(candidates))
 
@@ -3723,6 +3909,7 @@ def main():
     summary = build_summary_table(candidates, fit_results, mjd_now, host_info,
                                   redshifts=redshifts)
     logger.info("Summary table: %d rows", len(summary))
+    funnel.record('summary table (merit)', summary, inp=list(fit_results))
 
     # --- Step 5a: redshift enrichment for the finalists (wide mode) ---
     # ZTF-stream targets carry no payload z; a post-ranking TNS+NED pass over
@@ -3747,6 +3934,7 @@ def main():
 
     if len(summary) == 0:
         logger.error("Empty summary table")
+        _finish_funnel()
         sys.exit(1)
 
     # --- Step 6: Observability filter ---
@@ -3761,6 +3949,10 @@ def main():
             # Fold the night's moon penalty into the ranking merit (and w_moon)
             # now that moon_penalty has been computed; this re-sorts by merit.
             plan = recompute_merit_with_moon(plan)
+            funnel.record('observable from LCO (airmass < %.1f, >= 0.5 h)'
+                          % args.max_airmass, plan, inp=summary,
+                          chain='observability',
+                          note='informational: candidates.csv keeps every row')
         except Exception as e:
             logger.warning("Observability calculation failed: %s. Using all targets.", e)
             plan = summary.copy()
@@ -3891,10 +4083,12 @@ def main():
                                "illustrative until MAGNETS agrees real numbers",
                                args.allocations)
             orch_dir = os.path.join(night_dir, 'llamas')
-            orch_run_nightly(date=obs_date, candidates_path=csv_path,
-                             allocations_path=args.allocations,
-                             moon_phase=moon_phase, output_dir=orch_dir)
+            orch_plan = orch_run_nightly(date=obs_date, candidates_path=csv_path,
+                                         allocations_path=args.allocations,
+                                         moon_phase=moon_phase,
+                                         output_dir=orch_dir)
             logger.info("LLAMAS plan (scheduling authority): %s", orch_dir)
+            _record_orchestrator_funnel(summary, orch_plan)
         except Exception as e:
             logger.error("Orchestrator scheduling failed: %s "
                          "(candidates.csv is still valid; run "
@@ -3908,6 +4102,8 @@ def main():
                         observing_sequence=None,
                         broker_status=broker_status,
                         orch_dir=orch_dir)
+
+    _finish_funnel()
 
     # --- Done ---
     logger.info("=" * 70)

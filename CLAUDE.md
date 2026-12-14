@@ -27,7 +27,7 @@ Full architecture doc: `docs/design/architecture.md`
 # Alert pipeline — legacy DDF-centric mode
 python run_tonight.py 61101 --min-prob 0.3 --days-back 30
 
-# Alert pipeline — wide sky mode (payload-level selection: r<=21.5, z<=0.4,
+# Alert pipeline — wide sky mode (payload-level selection: r<=22.5, z<=0.4,
 # dec<=+22, fresh, variable/AGN-screened; Fink-only; ~3 min/night)
 python run_tonight.py 61101 --sky-mode wide --output-dir nights/wide
 

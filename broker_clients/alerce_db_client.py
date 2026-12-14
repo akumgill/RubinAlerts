@@ -100,6 +100,18 @@ class AlerceDBClient:
         with self._engine.connect() as conn:
             return pd.read_sql_query(sa.text(query), conn, params=params)
 
+    def newest_object_mjd(self, floor_mjd: float = 60000.0) -> float:
+        """Last-detection MJD of the newest object in the database.
+
+        Tells a stale database from an empty sky: the public ALeRCE ZTF
+        database stopped updating at MJD 61229.5 (2026-07-08).
+        """
+        df = self._read_sql(
+            "SELECT max(lastmjd) AS newest FROM object WHERE lastmjd > :floor",
+            {'floor': floor_mjd})
+        v = df['newest'].iloc[0] if len(df) else None
+        return float(v) if v is not None else float('nan')
+
     # ------------------------------------------------------------------
     # Query methods
     # ------------------------------------------------------------------

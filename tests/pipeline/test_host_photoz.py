@@ -59,3 +59,12 @@ def test_failures_are_not_cached_but_answers_are(tmp_path, monkeypatch):
     state["up"] = False                      # now served from the cache
     (r,) = hp.lookup_many([(RA, DEC)], cache_path=cache, workers=1)
     assert r["z_phot"] == 0.2
+
+
+def test_empty_box_is_no_coverage_not_hostless(monkeypatch):
+    # Zero Tractor sources in a 60" box means a coverage hole, while one far
+    # source means the transient really has no host.
+    monkeypatch.setattr(hp, "_ls_sources", lambda ra, dec, half: [])
+    assert hp.lookup(RA, DEC)["status"] == "no_coverage"
+    monkeypatch.setattr(hp, "_ls_sources", lambda ra, dec, half: [_src(25, 0, r=1.0)])
+    assert hp.lookup(RA, DEC)["status"] == "hostless"

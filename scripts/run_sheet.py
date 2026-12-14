@@ -245,8 +245,10 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
         name = e["target"]
         start, _, end = (e.get("utc") or "").partition("-")
         b = _bin(name)
-        kind = ("wdfs" if b else
-                "warm-up" if str(e.get("tier")) == "P0" else "science")
+        # a warm-up is flagged by the plan; plans from before Dec 14 have no
+        # flag and marked warm-ups with tier P0 (now kept for interrupts)
+        is_wu = (e["warmup"] if "warmup" in e else str(e.get("tier")) == "P0")
+        kind = "wdfs" if b else "warm-up" if is_wu else "science"
         n_exp, exp_sec = e.get("n_exp"), e.get("exp_sec")
         if not (n_exp and exp_sec):
             from orchestrator.obsfiles import split_subexposures

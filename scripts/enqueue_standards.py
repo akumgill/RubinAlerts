@@ -132,11 +132,13 @@ def pseudo_name(name: str, lo: float, hi: float) -> str:
 
 def build_pseudo_targets(standards: list[dict],
                          bins: list[tuple[float, float]],
-                         priority: str = "P2",
+                         priority: str = "P1",
                          exposure_minutes: float | None = None,
                          instrument: str = "LLAMAS",
-                         band: str = "G") -> list[dict]:
-    """One POST /v1/targets item per standard per airmass bin."""
+                         band: str = "G",
+                         reserved: bool = True) -> list[dict]:
+    """One POST /v1/targets item per standard per airmass bin, each holding a
+    reserved slot by default (see the note in main)."""
     items = []
     for std in standards:
         exp = std.get("exposure_minutes") or exposure_minutes
@@ -155,6 +157,7 @@ def build_pseudo_targets(standards: list[dict],
                 # is a wrong statement in a document an observer acts on.
                 "band": band,
                 "priority": priority,
+                "reserved": bool(reserved),
                 "instrument": instrument,
                 "exposure_minutes": float(exp),
                 "airmass_min": lo, "airmass_max": hi,
@@ -175,17 +178,21 @@ def main(argv=None) -> int:
                          "default: the whole file")
     ap.add_argument("--bins", default=DEFAULT_BINS,
                     help=f"comma-separated lo-hi airmass bins (default {DEFAULT_BINS})")
-    # P0 BY DEFAULT, which is not the obvious choice and needs saying. An
-    # airmass ladder is a MULTI-POINT measurement: two legs of the same star
+    # RESERVED BY DEFAULT, which is not the obvious choice and needs saying.
+    # An airmass ladder is a MULTI-POINT measurement: two legs of the same star
     # give an extinction curve, one leg gives only a flux-calibration visit.
-    # At an ordinary tier the legs compete independently against science and
-    # the scheduler will happily take one and drop the other — verified on the
+    # Unreserved, the legs compete independently against science and the
+    # scheduler will happily take one and drop the other: verified on the
     # 2026-11-14 night, where the 1.7-2.3 leg lost to science and the ladder
-    # silently produced nothing. P0 reserves every leg before the greedy fill,
-    # so the ladder survives as a unit; it cost 0.17 h of science on that night.
-    ap.add_argument("--priority", default="P0",
-                    help="queue tier (default P0 — reserves every leg of the "
-                         "ladder; see the note in the source before lowering it)")
+    # silently produced nothing. A reserved slot books every leg before the
+    # greedy fill, so the ladder survives as a unit; it cost 0.17 h of science
+    # on that night. Until Dec 14 the reservation came from tier P0, which now
+    # means an interrupt (a target of opportunity); a standard is P1, reserved.
+    ap.add_argument("--priority", default="P1",
+                    help="queue tier (default P1; every leg is reserved anyway)")
+    ap.add_argument("--no-reserve", action="store_true",
+                    help="do NOT reserve the legs (they then compete with "
+                         "science and a ladder can lose a leg; see the source)")
     ap.add_argument("--instrument", default="LLAMAS")
     ap.add_argument("--band", default="G",
                     help="photometric band the catalogue's mag is in "
@@ -203,7 +210,8 @@ def main(argv=None) -> int:
                                  priority=args.priority,
                                  exposure_minutes=args.exposure_minutes,
                                  instrument=args.instrument,
-                                 band=args.band)
+                                 band=args.band,
+                                 reserved=not args.no_reserve)
     if args.dry_run:
         print(json.dumps(items, indent=2))
         return 0

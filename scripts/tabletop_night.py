@@ -130,10 +130,10 @@ def usable_minutes(ra: float, dec: float, date: str, config) -> float:
 def pick_rows(df, top: int, min_ztf: int = 0, usable=None):
     """The science rows to stage, in ranking order: the top ``top`` by
     score_rate, plus the best ``min_ztf`` ZTF-only objects by the same score
-    (returned as the second value, to be staged P0, i.e. reserved), which replace the
+    (returned as the second value, to be staged reserved), which replace the
     lowest-ranked Rubin rows. ``usable(row)`` filters those ZTF picks to
     objects the planner can actually place tonight. Warm-ups are excluded here; they are staged
-    separately as P0.
+    separately, reserved.
 
     The ZTF floor is a hedge, not a value judgement: until the Rubin P(SN)
     classifiers are checked against spectra, a P(SN) of 0.65 from Rubin and
@@ -212,22 +212,25 @@ def build_items(night_dir: str, target_date: str, top: int, config,
                 f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
                 f"{exp_then:.0f} min"
                 if math.isfinite(dt_then) else "phase unknown")
+        # A warm-up or a ZTF hedge holds a reserved slot at P1 (P0 is kept for
+        # interrupts). Unreserved, the greedy pass let 3 of 4 ZTF floor picks
+        # fall below the line (Dec 13): their late-RA windows were already
+        # held by standards and P1 Rubin targets.
+        reserved = False
         if kind == "warmup":
-            # P0 = mandatory; the "warm-up" prefix is what the site's planner
-            # bridge turns into the warmup keyword (scheduled first, at the
-            # start of its window).
-            priority, note = "P0", "warm-up (bright TNS SN Ia); " + note
+            # the "warm-up" prefix is what the site's planner bridge turns into
+            # the warmup keyword (placed first, at the start of its window)
+            priority, reserved = "P1", True
+            note = "warm-up (bright TNS SN Ia); " + note
         elif r.name in hedged:
-            # P0 = reserved. At P1 the greedy pass let 3 of 4 floor picks
-            # fall below the line (Dec 13): their late-RA windows were
-            # already held by standards and P1 Rubin targets.
-            priority, note = "P0", "ZTF slot (hedge); " + note
+            priority, reserved = "P1", True
+            note = "ZTF slot (hedge); " + note
         else:
             priority = "P1" if i < 6 else "P2"
         items.append({
             "name": str(name), "ra": float(r["ra"]), "dec": float(r["dec"]),
             "mag": round(float(mag_then), 2), "band": "r", "mag_kind": "point",
-            "priority": priority, "instrument": "LLAMAS",
+            "priority": priority, "reserved": reserved, "instrument": "LLAMAS",
             "exposure_minutes": round(exp_then, 1),
             "notes": note,
         })
@@ -257,7 +260,7 @@ def main(argv=None) -> int:
     ap.add_argument("--bins", default="1.0-1.2,1.5-1.74")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
     ap.add_argument("--min-ztf", type=int, default=0,
-                    help="reserve (P0) this many ZTF-only objects (a hedge)")
+                    help="reserve a slot for this many ZTF-only objects (a hedge)")
     ap.add_argument("--no-warmups", action="store_true",
                     help="leave out the warm-up rows of candidates.csv")
     ap.add_argument("--exclude", default="",

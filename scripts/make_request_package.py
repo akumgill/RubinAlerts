@@ -89,7 +89,9 @@ def plan_to_night(plan: dict, queue: dict = None) -> dict:
             band = "G"
         targets.append({
             "name": name,
-            "priority": e.get("tier", ""),
+            # a warm-up is there for practice, not ranked science: no
+            # "(1st Priority)" beside it (it printed none as a P0 too)
+            "priority": "" if e.get("warmup") else e.get("tier", ""),
             "mag": e.get("mag"),
             "band": band,
             "n_exp": n_exp, "exp_sec": exp_sec,

@@ -401,3 +401,31 @@ def test_partial_ladder_is_flagged_by_the_real_preview(client):
     sched = [e["target"] for e in plan["timeline"] if "LADDER" in e["target"]]
     if len(sched) < 2:
         assert any("LADDER" in w for w in plan["warnings"]), plan["warnings"]
+
+
+def test_reserved_slot_is_separate_from_priority(client, tmp_path):
+    """``reserved`` books a fixed slot at any tier; P0 (an interrupt) always
+    holds one; a plain P1 does not. Upserts without the field keep it."""
+    from types import SimpleNamespace
+    from api.scheduler_bridge import _is_reserved, _keywords_for
+    r = client.post("/v1/targets", headers=STUBBS, json=[
+        _item("RES", priority="P1", reserved=True),
+        _item("PLAIN", ra=151.0, priority="P1")]).json()
+    assert all(x["status"] == "ok" for x in r)
+    got = {t["name"]: t for t in client.get("/v1/targets", headers=STUBBS).json()}
+    assert got["RES"]["reserved"] is True and got["PLAIN"]["reserved"] is False
+    # an upsert that does not mention it leaves it alone
+    client.post("/v1/targets", headers=STUBBS, json=[_item("RES", priority="P2")])
+    got = {t["name"]: t for t in client.get("/v1/targets", headers=STUBBS).json()}
+    assert got["RES"]["reserved"] is True and got["RES"]["priority"] == "P2"
+    p = client.patch(f"/v1/targets/{got['PLAIN']['id']}", headers=STUBBS,
+                     json={"reserved": True})
+    assert p.status_code == 200 and p.json()["reserved"] is True
+
+    t = lambda **k: SimpleNamespace(**{"priority": "P1", "reserved": False,
+                                       "notes": "", **k})
+    assert _is_reserved(t(priority="P0")) and _is_reserved(t(reserved=True))
+    assert not _is_reserved(t())
+    wu = t(reserved=True, notes="warm-up (bright TNS SN Ia); x")
+    assert _keywords_for(wu, _is_reserved(wu)) == "mandatory; warmup"
+    assert _keywords_for(t(), _is_reserved(t())) == ""

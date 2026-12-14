@@ -120,6 +120,14 @@ const startable = (t, am, hhmm, limit) => hasBin(t)
   ? !!(t.obs_start && t.obs_end) &&
     nightMin(t.obs_start) <= nightMin(hhmm) && nightMin(hhmm) <= nightMin(t.obs_end)
   : am != null && am <= limit;
+// A reserved slot (fixed time, booked before the greedy fill) is shown as a
+// tag beside the tier, since it is a scheduling constraint, not a priority:
+// a WDFS airmass leg, a warm-up, or any other target submitted reserved.
+const resTag = (o) => !o || !o.reserved ? "" :
+  `<span class="stdtag restag">${String(o.target || o.name || "").includes("@am") ? "standard"
+    : o.warmup ? "warm-up" : "reserved"}</span>`;
+// "Right now" order: an interrupt (P0) first, then reserved slots, then tiers.
+const nowRank = (t) => (t.tier === "P0" ? 0 : t.reserved ? 1 : 2);
 const windowFlag = (flag, note) =>
   note ? `<span class="wflag" style="color:${WFLAGCOL[flag] || "var(--faint)"}">${esc(note)}</span>` : "";
 
@@ -309,6 +317,7 @@ async function addTarget(ev) {
     ra: raS === "" ? null : Number(raS),
     dec: decS === "" ? null : Number(decS),
     priority: $("t-pri").value,
+    reserved: $("t-res").checked,
     instrument: $("t-inst").value,
     exposure_minutes: expS === "" ? null : Number(expS),
     mag: magS === "" ? null : Number(magS),
@@ -724,7 +733,8 @@ function renderRightNow() {
     const elig = DATA.targets
       .map((t) => ({ t, am: t.airmass ? t.airmass[i] : null }))
       .filter((o) => startable(o.t, o.am, GRID[i], LIMIT))
-      .sort((a, b) => order[a.t.tier] - order[b.t.tier] || (a.t.exp_est - b.t.exp_est) || a.am - b.am);
+      .sort((a, b) => nowRank(a.t) - nowRank(b.t) || order[a.t.tier] - order[b.t.tier]
+        || (a.t.exp_est - b.t.exp_est) || a.am - b.am);
     const eset = new Set(elig.map((o) => o.t.name));
     const top = new Set(elig.slice(0, 3).map((o) => o.t.name));
     amplot.querySelectorAll("path.trace").forEach((p) => {
@@ -741,7 +751,7 @@ function renderRightNow() {
             ? `<span style="color:var(--ok);font-weight:600">in plan · ${esc(t.sched_utc)}</span>`
             : "not in plan";
           return `<div class="rn-card ${k < 3 ? "top" : ""} ${t.name === pinned ? "pinned" : ""}" data-name="${esc(t.name)}" style="border-left-color:${RAW[t.program]}">
-            <span class="rn-rank">${k + 1}</span>${chip(t.tier)}
+            <span class="rn-rank">${k + 1}</span>${chip(t.tier)}${resTag(t)}
             <div class="rn-main"><span class="nm">${esc(t.name)}</span>
               <div class="sub"><span>${esc(t.program)}</span><span>airmass ${o.am == null ? "—" : o.am.toFixed(2)}</span><span>r ${t.mag == null ? "—" : esc(t.mag)}</span><span>~${esc(t.exp_est)}m</span><span>${inplan}</span></div>
             </div></div>`;
@@ -798,7 +808,7 @@ function renderPlan() {
     return `<tr><td class="num">${i + 1}</td>
       <td>${objLink(e.target, e.ra != null ? e.ra : t.ra, e.dec != null ? e.dec : t.dec)}${nominal}</td>
       <td><span class="dot" style="background:${RAW[e.program]}"></span>${esc(e.program)}</td>
-      <td>${chip(e.tier)}</td>
+      <td>${chip(e.tier)}${resTag(e)}</td>
       <td class="num">${win}</td><td class="num">${best}</td>
       <td class="num">${e.mag == null ? "—" : esc(e.mag)}</td>
       <td class="num">${e.exp_min == null ? "—" : Math.round(e.exp_min) + "m"}</td>
@@ -854,7 +864,7 @@ function renderOverflow() {
     .sort((a, b) => order[a.tier] - order[b.tier]);
   $("overbody").innerHTML = overRows.map((t, i) =>
     `<tr><td class="num">${i + 1}</td><td class="num">—</td><td>${objLink(t.name, t.ra, t.dec)}</td>
-     <td><span class="dot" style="background:${RAW[t.program]}"></span>${esc(t.program)}</td><td>${chip(t.tier)}</td>
+     <td><span class="dot" style="background:${RAW[t.program]}"></span>${esc(t.program)}</td><td>${chip(t.tier)}${resTag(t)}</td>
      <td class="num">${esc(t.ra)}</td><td class="num">${esc(t.dec)}</td><td class="num">${t.mag == null ? "—" : esc(t.mag)}</td>
      <td class="num">~${esc(t.exp_est)}m</td><td class="num">—</td></tr>`
   ).join("") || `<tr><td colspan="10" style="color:var(--faint)">nothing overflowed</td></tr>`;

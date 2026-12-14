@@ -9,9 +9,9 @@ import math
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-# Per-program priority tiers. P0 = "observe tonight, for sure" (target-of-
-# opportunity / mandatory): reserves a slot and bypasses the budget throttle.
-# P1..P5 are ordinary tiers on the collaboration's shared 1-5 scale (matches the
+# Per-program priority tiers. P0 = an interrupt: "something just happened,
+# look at this tonight" (a target of opportunity). It always holds a reserved
+# slot. P1..P5 are ordinary tiers on the collaboration's shared 1-5 scale (matches the
 # Villar group's submissions): P1 highest, P5 lowest. Lower index = higher
 # priority. P4/P5 are the low/opportunistic rungs (e.g. nearby fillers during a
 # survey gap that should only run on otherwise-idle sky).
@@ -49,6 +49,12 @@ class Target:
 
     # --- submitted ---
     priority: str = "P2"
+    # Hold a fixed slot: the planner books this target before the greedy fill,
+    # at its best time (warm-ups at the start of the night). This is a
+    # scheduling constraint, not a priority: calibration (every leg of a
+    # standard's airmass ladder) and warm-ups are reserved at an ordinary tier.
+    # P0 is always reserved.
+    reserved: bool = False
     instrument: str = "LLAMAS"          # LLAMAS | LDSS3 | EITHER — which
                                         # parallel budget universe this draws from
     name: Optional[str] = None

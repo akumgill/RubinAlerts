@@ -29,6 +29,13 @@ _FLOAT_FIELDS = frozenset({
 _COLUMNS = [f.name for f in _dc_fields(Target)]
 
 
+def _as_bool(v) -> bool:
+    """JSON true/false, 1/0 or "true"/"yes" from a form or CSV."""
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "y", "on")
+    return bool(v)
+
+
 class AuthError(Exception):
     """Unknown or missing API key."""
 
@@ -165,6 +172,8 @@ class TargetQueueService:
             v = row[c]
             if v is None and c in _FLOAT_FIELDS:
                 v = float("nan")
+            if c == "reserved":           # NULL in rows written before it existed
+                v = bool(v)
             kwargs[c] = v
         return Target(**kwargs)
 
@@ -346,9 +355,13 @@ class TargetQueueService:
         if err:
             return {"status": "error", "error": err}
 
+        reserved = _as_bool(raw.get("reserved", False))
+
         existing = self._find_same_object(program, ra, dec, am_lo, am_hi)
         if existing:  # upsert
             existing.priority = pri
+            if "reserved" in raw:
+                existing.reserved = reserved
             existing.instrument = inst
             if math.isfinite(mag):
                 existing.mag = mag
@@ -375,7 +388,7 @@ class TargetQueueService:
             updated = True
         else:
             t = Target(
-                priority=pri, instrument=inst, name=name, ra=ra, dec=dec, mag=mag,
+                priority=pri, reserved=reserved, instrument=inst, name=name, ra=ra, dec=dec, mag=mag,
                 band=band, mag_kind=mag_kind, redshift=redshift,
                 exposure_minutes=exp_min, n_exposures=n_exp,
                 exposure_seconds=exp_sec,
@@ -416,6 +429,8 @@ class TargetQueueService:
             if pri not in TIERS:
                 raise ValueError(f"priority must be one of {TIERS}")
             t.priority = pri
+        if "reserved" in changes:
+            t.reserved = _as_bool(changes["reserved"])
         for k in ("mag", "redshift", "exposure_minutes",
                   "airmass_min", "airmass_max"):
             if k in changes and changes[k] is not None:

@@ -78,9 +78,11 @@ def load_nights() -> list:
         logger.warning("could not load observing calendar: %s", e)
         return []
 
-# API priority tier -> (orchestrator integer priority, mandatory?). P0 is the
-# "observe tonight" guarantee: top ordinary priority PLUS the mandatory
-# reservation the orchestrator already implements. P1>P2>P3 are ordinary.
+# API priority tier -> (orchestrator integer priority, mandatory?). P0 is an
+# interrupt (a target of opportunity): top ordinary priority PLUS the mandatory
+# reservation the orchestrator implements. P1>P2>P3 are ordinary; any target
+# can also ask for the reservation on its own with ``reserved`` (standards'
+# airmass legs and warm-ups do, at P1). See _is_reserved.
 _TIER_MAP = {"P0": (1, True), "P1": (1, False), "P2": (2, False),
              "P3": (3, False), "P4": (4, False), "P5": (5, False)}
 
@@ -118,10 +120,18 @@ def _moon_phase_for(date: str) -> str:
         return "grey"
 
 
+def _is_reserved(target) -> bool:
+    """Does this queue row hold a fixed slot (the planner's mandatory pass)?
+    A P0 always does; any other tier does when it was submitted reserved."""
+    return (_TIER_MAP.get(target.priority, (3, False))[1]
+            or bool(getattr(target, "reserved", False)))
+
+
 def _keywords_for(target, mandatory: bool) -> str:
-    """Planner keywords for a queue row. P0 -> mandatory; a P0 whose notes
-    start "warm-up" also gets ``warmup``, which the planner reserves first, at
-    the start of its window (scripts/tabletop_night stages warm-ups so)."""
+    """Planner keywords for a queue row. Reserved -> mandatory; a reserved
+    row whose notes start "warm-up" also gets ``warmup``, which the planner
+    places first, at the start of its window (scripts/tabletop_night stages
+    warm-ups so)."""
     if not mandatory:
         return ""
     notes = str(getattr(target, "notes", "") or "").lstrip().lower()
@@ -136,7 +146,8 @@ def _materialize_csv(targets, path: str) -> None:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         for i, t in enumerate(targets):
-            pri, mandatory = _TIER_MAP.get(t.priority, (3, False))
+            pri = _TIER_MAP.get(t.priority, (3, False))[0]
+            mandatory = _is_reserved(t)
             w.writerow({
                 "name": t.name or f"{t.program}-{t.id}",
                 "ra": f"{t.canonical_ra:.6f}",
@@ -357,6 +368,10 @@ def preview_plan(service, date: str, moon: str = None,
             "target": tgt.name,
             "program": e.program or tgt.program,
             "tier": _tier_of(tgt, id_to_tier),
+            # held a reserved slot (P0, or submitted reserved); a warm-up is a
+            # reserved bright SN Ia placed at the start of the night
+            "reserved": bool(getattr(tgt, "mandatory", False)),
+            "warmup": "warmup" in (getattr(tgt, "keywords", None) or []),
             "ra": round(tgt.ra_deg, 4), "dec": round(tgt.dec_deg, 4),
             "mag": None if not math.isfinite(tgt.mag) else round(tgt.mag, 1),
             # Shutter-open time. Every consumer (plan table, exports, the
@@ -393,7 +408,7 @@ def preview_plan(service, date: str, moon: str = None,
         overflow.append({
             "target": tgt.name, "program": tgt.program,
             "tier": _tier_of(tgt, id_to_tier),
-            "reason": "P0 guaranteed but not observable tonight (never inside its airmass range, or always too near the moon)",
+            "reason": "reserved but not observable tonight (never inside its airmass range, or always too near the moon)",
         })
     # Ruled out by tonight's sky before ranking (never inside the requested
     # airmass range, or too short a window). Without this the target would be
@@ -459,7 +474,8 @@ def preview_plan(service, date: str, moon: str = None,
             warnings.append(
                 f"{star}: only 1 of {len(subs)} airmass legs scheduled — that is "
                 f"a flux-calibration visit, NOT an extinction curve. Enqueue the "
-                f"ladder at P0 so every leg is reserved.")
+                f"ladder reserved (enqueue_standards.py does by default) so "
+                f"every leg holds its slot.")
         elif len(subs) >= 2 and not got:
             warnings.append(f"{star}: no airmass leg scheduled at all.")
         elif len(got) >= 2:
@@ -728,6 +744,8 @@ def _target_row(t, airmass, plan, sched, over, estimate_exposure_minutes,
         "program": t.program,
         "name": t.name,
         "tier": t.priority,
+        "reserved": _is_reserved(t),
+        "warmup": _is_reserved(t) and str(t.notes or "").lstrip().lower().startswith("warm-up"),
         "ra": round(t.canonical_ra, 4),
         "dec": round(t.canonical_dec, 4),
         "mag": None if not math.isfinite(t.mag) else round(t.mag, 1),
@@ -780,7 +798,7 @@ def _compute_dashboard(service, date, instrument, airmass_limit) -> dict:
     over = {o["target"] for o in plan.get("overflow", [])}
     queue_targets = [{
         "id": t.id, "name": t.name, "program": t.program,
-        "tier": t.priority, "instrument": t.instrument,
+        "tier": t.priority, "reserved": _is_reserved(t), "instrument": t.instrument,
         "mag": None if not math.isfinite(t.mag) else round(t.mag, 1),
         "exposure_minutes": None if not math.isfinite(t.exposure_minutes)
                             else round(t.exposure_minutes, 1),

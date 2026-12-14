@@ -192,3 +192,22 @@ def test_run_sheet_shorten_column_only_on_bright_targets():
     head = " ".join(_header(plan, "2026-12-15", visits))
     assert "Reserve if running late: about 7 min" in head
     assert "Do not shorten" not in " ".join(RULES)
+
+
+def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():
+    """P0 is now an interrupt: a P0 science target is not a warm-up. Plans
+    carry a ``warmup`` flag; one without it (before Dec 14) still reads P0 as
+    a warm-up."""
+    from scripts.run_sheet import build_rows
+    base = {"tz_offset": "UTC-3", "twilight_start": "01:12", "twilight_end": "08:03",
+            "overflow": [], "standards": []}
+    row = {"utc": "01:12-01:31", "mag": 19.4, "n_exp": 3, "exp_sec": 200}
+    new = dict(base, timeline=[
+        dict(row, target="SN 2026ajdq", tier="P1", reserved=True, warmup=True),
+        dict(row, target="AT 2026zzz", utc="01:31-01:50", tier="P0",
+             reserved=True, warmup=False)])
+    visits, _ = build_rows(new, {})
+    assert [v["what"] for v in visits] == ["warm-up (SN Ia)", "science P0"]
+    old = dict(base, timeline=[dict(row, target="SN 2026ajdq", tier="P0")])
+    visits, _ = build_rows(old, {})
+    assert visits[0]["what"] == "warm-up (SN Ia)"

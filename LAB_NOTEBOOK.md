@@ -384,6 +384,17 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   queue); now real exposures and mags. Previous zip at
   scratchpad/Stubbs_Magellan_1215_2026.prev2.zip. /healthz now reports
   commit + process start: stage only once it shows the pushed commit.
+- **P0 means an interrupt; "reserved" is its own setting** (Dec 14, Akum: P0
+  should be "something just happened, look at this", not airmass bookkeeping).
+  Queue targets have a `reserved` field (API, PATCH, site form; P0 always
+  implies it); the planner bridge maps reserved -> mandatory. Standards' legs
+  and warm-ups are staged P1 + reserved; science keeps P1/P2. Site shows a
+  "standard" / "warm-up" / "reserved" tag beside the tier. P0 and P1 were the
+  same integer priority to the planner, so the plan is IDENTICAL: checked by
+  restaging locally (32 targets: 7 P1 reserved, 6 P1, 19 P2) and diffing the
+  preview JSON (minus tier labels), the run sheet and the whole request
+  package against the pre-change baseline. One catch: an empty tier printed
+  "(3rd Priority)" in the TeX; `_priority_phrase` now blanks it.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

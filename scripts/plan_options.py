@@ -62,21 +62,23 @@ def queue_rows(night_dir, date, top, standards, bins, opt, config, exclude=()):
         stds = es.select_names(es.load_standards(os.path.join(
             _REPO, "ref", "boyd2025_wdfs_standards.csv")), standards)
         items += es.build_pseudo_targets(stds, es.parse_bins(bins),
-                                         priority="P0",
+                                         priority="P1",
                                          exposure_minutes=opt.std_minutes)
     return items
 
 
 def materialize(items, path):
     """The planner bridge's CSV (api.scheduler_bridge._materialize_csv)."""
-    from api.scheduler_bridge import _TIER_MAP, _keywords_for
+    from api.scheduler_bridge import _TIER_MAP, _keywords_for, _is_reserved
     cols = ["name", "ra", "dec", "priority", "mag", "redshift", "exposure",
             "program", "keywords", "notes", "airmass_min", "airmass_max"]
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         for it in items:
-            pri, mandatory = _TIER_MAP.get(it["priority"], (3, False))
+            pri = _TIER_MAP.get(it["priority"], (3, False))[0]
+            mandatory = _is_reserved(SimpleNamespace(
+                priority=it["priority"], reserved=it.get("reserved", False)))
             w.writerow({
                 "name": it["name"], "ra": f"{it['ra']:.6f}",
                 "dec": f"{it['dec']:.6f}", "priority": pri,

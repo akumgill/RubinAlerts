@@ -165,25 +165,25 @@ def test_empty_night_still_returns_a_plan(tmp_path, monkeypatch):
     assert out["dark_hours"] and out["dark_hours"] > 0
 
 
-def test_enqueue_standards_defaults_to_a_reserved_tier():
-    """A ladder enqueued at an ordinary tier loses legs to science and yields
-    nothing — verified on the 2026-11-14 night. The default must reserve."""
+def test_enqueue_standards_reserves_every_leg_at_an_ordinary_tier():
+    """A ladder whose legs compete with science loses legs and yields nothing
+    (verified on the 2026-11-14 night), so every leg holds a reserved slot by
+    default. The reservation is its own setting: the tier is P1, since P0 is
+    kept for interrupts."""
     import importlib.util, os, sys
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     spec = importlib.util.spec_from_file_location(
         "enqueue_standards", os.path.join(repo, "scripts", "enqueue_standards.py"))
     m = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m
     spec.loader.exec_module(m)
-    import argparse, contextlib, io
-    ap_default = None
-    # parse with the minimum required args and read the resolved priority
-    with contextlib.redirect_stderr(io.StringIO()):
-        try:
-            args = m.main.__wrapped__ if hasattr(m.main, "__wrapped__") else None
-        except Exception:
-            args = None
+    std = [{"name": "WDFS0238-36", "ra": 39.6, "dec": -36.0, "mag": 18.2}]
+    items = m.build_pseudo_targets(std, [(1.0, 1.2), (1.5, 1.74)],
+                                   exposure_minutes=10)
+    assert [i["priority"] for i in items] == ["P1", "P1"]
+    assert all(i["reserved"] is True for i in items)
     src = open(os.path.join(repo, "scripts", "enqueue_standards.py")).read()
-    assert '"--priority", default="P0"' in src, "ladder default must reserve legs"
+    assert '"--priority", default="P1"' in src
+    assert "reserved=not args.no_reserve" in src
 
 
 def test_dashboard_window_of_an_airmass_leg_is_its_bin():

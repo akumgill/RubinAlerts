@@ -403,7 +403,10 @@ def _tex_escape(s) -> str:
 
 
 def _priority_phrase(priority) -> str:
-    """'P2' / 2 -> '(2nd Priority)'; blank for an unknown tier."""
+    """'P2' / 2 -> '(2nd Priority)'; blank for an unknown or empty tier (a
+    warm-up is passed with none)."""
+    if priority is None or str(priority).strip() == "":
+        return ""
     n = _pri_num(priority)
     try:
         return f"({_ORDINALS[int(n)]} Priority)"

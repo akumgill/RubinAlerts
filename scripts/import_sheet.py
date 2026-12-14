@@ -94,7 +94,8 @@ def parse_exposure(raw) -> tuple:
 
 def parse_priority(raw) -> str:
     """Sheet's 1-5 -> P1..P5. Anything else -> P3 (middle), with a warning.
-    P0 is OURS (a tonight-guarantee) and is never inferred from a sheet."""
+    P0 is OURS (an interrupt: a target of opportunity) and is never inferred
+    from a sheet."""
     try:
         n = int(float(str(raw).strip()))
     except (TypeError, ValueError):

@@ -175,3 +175,14 @@ def test_web_files_revalidate_so_a_deploy_is_seen(client):
     etag = client.get("/selection.js").headers["etag"]
     assert client.get("/selection.js",
                       headers={"If-None-Match": etag}).status_code == 304
+
+
+def test_healthz_says_whether_the_db_is_on_a_mounted_disk(client, monkeypatch):
+    import api.app as app_mod
+    h = client.get("/healthz").json()
+    assert h["ok"] is True and h["db_on_disk"] is False   # tmp_path: no mount
+    seen = []
+    monkeypatch.setattr(app_mod.os.path, "ismount",
+                        lambda p: seen.append(p) or True)
+    assert client.get("/healthz").json()["db_on_disk"] is True
+    assert seen == [app_mod.DATA_DIR]

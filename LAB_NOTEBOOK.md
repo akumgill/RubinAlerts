@@ -551,6 +551,29 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   decision (g) "the score change", options table recomputed
   (nights/dec15_cuts_stage/options.md). Ops tab: two Dec 13 vetting lines
   got a "since Dec 14 the score does this" sentence.
+- **Prod has a persistent disk now (Dec 14, ~15:33 UT).** Akum added a 1 GB
+  Render disk; attaching it restarted the service (started 15:33:29) on an
+  empty disk, so the queue staged at ~15:29 is gone and needs one more
+  restage. Akum's 15:29 restage had checked out: prod run sheet identical to
+  the package except amdy's backup row (queue-id tie-break). Mount path must
+  be /app/data (DB_PATH ./data/queue.db under WORKDIR /app). /healthz now
+  reports `db_on_disk` (os.path.ismount of the DB folder) so a deploy shows
+  whether the mount is right without logging in. With a disk, deploys take
+  the site down ~1 min (no zero-downtime deploys).
+- **tabletop_night.py --replace.** With the queue surviving deploys, a
+  restage from a new ranking would leave the targets that fell out of the top
+  N queued (the queue upserts by position). The script now tags what it
+  stages (requested_by = "tabletop_night", standards included) and --replace
+  withdraws the program's queued, tagged LLAMAS targets this run did not
+  post. Hand-added targets and other programs are never touched; a rejected
+  item blocks all withdrawals; untagged entries from before the tag are left
+  (and listed) until a tagged run adopts them. Standards are now built
+  in-process (enqueue_standards functions) instead of a subprocess that took
+  the key on its command line. tests/orchestrator/test_tabletop_replace.py
+  (6 tests, real API via TestClient). Local check on a copy of the local DB
+  (port 8903): top 25 -> 20 withdrew amdy, allh, akmk, akgi, akzy; back to 25
+  re-queued them; run sheet identical to the package except amdy's backup
+  row, as on prod. Suite 586 passed, 4 skipped.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -141,10 +141,15 @@ _STARTED_UTC = __import__("datetime").datetime.now(
 @app.get("/healthz")
 def healthz():
     """Unauthenticated liveness probe (Render health check), plus the running
-    commit and start time so a restage can be timed against a deploy."""
+    commit and start time so a restage can be timed against a deploy.
+
+    ``db_on_disk`` says whether the database's folder is a mount point. On
+    Render that is the persistent disk (added Dec 14); False means the queue
+    lives in the container and the next deploy or restart empties it."""
     return {"ok": True,
             "commit": (os.environ.get("RENDER_GIT_COMMIT") or "")[:7] or None,
-            "started": _STARTED_UTC}
+            "started": _STARTED_UTC,
+            "db_on_disk": os.path.ismount(DATA_DIR)}
 
 
 @app.get("/v1/programs")

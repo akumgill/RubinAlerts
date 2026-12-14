@@ -18,10 +18,19 @@ the object dims by the coarse optical rates the orchestrator and the selection
 page both use (LLAMASConfig: 0.10 mag/d rising, 0.05 mag/d declining, capped at
 3 mag). Using peak_mag directly makes every exposure optimistically short.
 
+RESTAGING (--replace). The queue upserts by position, so restaging from a new
+ranking adds and updates targets but never removes the ones that fell out of
+the new top N. That was harmless while every deploy emptied the prod queue;
+with the persistent disk (Dec 14) the stale targets stay queued. --replace
+withdraws them: after posting, every queued target of the key's program that
+an earlier run of this script staged (requested_by == STAGED_BY) and that this
+run did not post is withdrawn. Targets added by hand or by other scripts are
+never touched, and if any item is rejected nothing is withdrawn.
+
 Usage:
   python scripts/tabletop_night.py --night-dir nights/wide/ut20261111 \
       --date 2026-11-14 --api http://localhost:8000 --key <bearer> \
-      --standards WDFS0122-30 --top 25
+      --standards WDFS0122-30 --top 25 --replace
 """
 from __future__ import annotations
 
@@ -38,6 +47,13 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 
 logger = logging.getLogger(__name__)
+
+# Marks the targets this script staged, so --replace can tell them from
+# targets someone added by hand under the same program. requested_by is the
+# field an observer reads as "who asked for this"; for these the answer is the
+# ranking, which is what the value says.
+STAGED_BY = "tabletop_night"
+WDFS_CATALOGUE = os.path.join(_REPO, "ref", "boyd2025_wdfs_standards.csv")
 
 
 def fade(peak_mag: float, delta_t: float, config) -> float:
@@ -253,20 +269,94 @@ def build_items(night_dir: str, target_date: str, top: int, config,
             "mag": round(float(mag_then), 2), "band": "r", "mag_kind": "point",
             "priority": priority, "reserved": reserved, "instrument": "LLAMAS",
             "exposure_minutes": round(exp_then, 1),
-            "notes": note,
+            "notes": note, "requested_by": STAGED_BY,
         })
     if skipped:
         logger.warning("%d candidate(s) had no peak_mag and were skipped", skipped)
     return items
 
 
-def post(api: str, key: str, path: str, body) -> list:
+def standard_items(names: str, bins: str, exposure_minutes: float) -> list:
+    """The WDFS airmass-ladder legs, built as scripts/enqueue_standards.py
+    builds them (reserved, P1, LLAMAS, Gaia G), tagged STAGED_BY so a later
+    --replace can withdraw a ladder that is no longer wanted."""
+    sys.path.insert(0, os.path.join(_REPO, "scripts"))
+    from enqueue_standards import (build_pseudo_targets, load_standards,
+                                   parse_bins, select_names)
+    items = build_pseudo_targets(
+        select_names(load_standards(WDFS_CATALOGUE), names), parse_bins(bins),
+        exposure_minutes=exposure_minutes)
+    for it in items:
+        it["requested_by"] = STAGED_BY
+    return items
+
+
+def _request(method: str, api: str, key: str, path: str, body=None):
+    data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
-        api.rstrip("/") + path, data=json.dumps(body).encode(),
+        api.rstrip("/") + path, data=data,
         headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {key}"}, method="POST")
+                 "Authorization": f"Bearer {key}"}, method=method)
     with urllib.request.urlopen(req) as r:
         return json.loads(r.read())
+
+
+def post(api: str, key: str, path: str, body) -> list:
+    return _request("POST", api, key, path, body)
+
+
+def stale_targets(listed: list, keep_ids, instruments=("LLAMAS",)) -> list:
+    """Targets from GET /v1/targets that --replace withdraws: queued, staged
+    by this script, for an instrument this run stages, and not posted by this
+    run. Withdrawn or observed targets, and anything added by hand, stay."""
+    keep = set(keep_ids)
+    return [t for t in listed
+            if t.get("status") == "queued"
+            and t.get("requested_by") == STAGED_BY
+            and t.get("instrument") in instruments
+            and t.get("id") not in keep]
+
+
+def stage(api: str, key: str, items: list, std_items: list,
+          replace: bool = False) -> dict:
+    """POST the science and standard items; with ``replace``, then withdraw
+    the stale targets (see stale_targets). Returns counts and the withdrawn
+    names."""
+    out = {"enqueued": 0, "standards": 0, "rejected": 0, "withdrawn": []}
+    kept = []
+    for label, batch in (("science", items), ("standards", std_items)):
+        if not batch:
+            continue
+        res = post(api, key, "/v1/targets", batch)
+        ok = [x for x in res if x.get("status") == "ok"]
+        for x in res:
+            if x.get("status") != "ok":
+                logger.warning("rejected: %s", x.get("error"))
+        out["enqueued" if label == "science" else "standards"] = len(ok)
+        out["rejected"] += len(res) - len(ok)
+        kept += [x["id"] for x in ok]
+        logger.info("%s: %d/%d enqueued", label, len(ok), len(batch))
+    if not replace:
+        return out
+    if out["rejected"]:
+        logger.warning("--replace: nothing withdrawn, because %d item(s) were "
+                       "rejected; fix them and run again", out["rejected"])
+        return out
+    listed = _request("GET", api, key, "/v1/targets")
+    instruments = {it.get("instrument", "LLAMAS") for it in items + std_items}
+    for t in stale_targets(listed, kept, tuple(instruments)):
+        _request("DELETE", api, key, f"/v1/targets/{t['id']}")
+        out["withdrawn"].append(t.get("name") or str(t["id"]))
+    logger.info("--replace: withdrew %d target(s) no longer in the ranking%s",
+                len(out["withdrawn"]),
+                (": " + ", ".join(out["withdrawn"])) if out["withdrawn"] else "")
+    others = [t for t in listed if t.get("status") == "queued"
+              and t.get("requested_by") != STAGED_BY]
+    if others:
+        logger.info("--replace: left %d queued target(s) this script did not "
+                    "stage: %s", len(others),
+                    ", ".join(str(t.get("name") or t["id"]) for t in others))
+    return out
 
 
 def main(argv=None) -> int:
@@ -290,6 +380,10 @@ def main(argv=None) -> int:
     ap.add_argument("--exclude", default="",
                     help="comma-separated names to leave out (vetted out by "
                          "eye); the next-ranked rows fill the --top count")
+    ap.add_argument("--replace", action="store_true",
+                    help="after staging, withdraw the targets an earlier run "
+                         "of this script staged that this run did not (your "
+                         "program's only; targets added by hand stay)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -298,23 +392,16 @@ def main(argv=None) -> int:
                         min_ztf=args.min_ztf, warmups=not args.no_warmups,
                         exclude=[n for n in args.exclude.split(",") if n.strip()],
                         max_warmups=args.max_warmups)
-    res = post(args.api, args.key, "/v1/targets", items)
-    ok = sum(1 for x in res if x.get("status") == "ok")
-    for x in res:
-        if x.get("status") != "ok":
-            logger.warning("rejected: %s", x.get("error"))
-    logger.info("science: %d/%d enqueued", ok, len(items))
-
-    if args.standards:
-        from subprocess import run
-        cmd = [sys.executable, os.path.join(_REPO, "scripts", "enqueue_standards.py"),
-               os.path.join(_REPO, "ref", "boyd2025_wdfs_standards.csv"),
-               "--names", args.standards, "--bins", args.bins,
-               "--exposure-minutes", str(args.std_exposure_minutes),
-               "--api", args.api, "--key", args.key]
-        run(cmd, check=False)
-    print(json.dumps({"enqueued": ok, "date": args.date}))
-    return 0 if ok else 1
+    # Built before anything is posted, so a bad standard name stops the run
+    # with the queue untouched.
+    std_items = (standard_items(args.standards, args.bins,
+                                args.std_exposure_minutes)
+                 if args.standards else [])
+    out = stage(args.api, args.key, items, std_items, replace=args.replace)
+    print(json.dumps({"enqueued": out["enqueued"],
+                      "standards": out["standards"],
+                      "withdrawn": len(out["withdrawn"]), "date": args.date}))
+    return 0 if out["enqueued"] else 1
 
 
 if __name__ == "__main__":

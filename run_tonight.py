@@ -2104,6 +2104,7 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
             host_morph = host_data.get('morphology', 'unknown')
             nuclear_offset = host_data.get('nuclear_offset_arcsec', np.nan)
             offset_class = host_data.get('offset_class', 'unknown')
+        host_extra = host_data if isinstance(host_data, dict) else {}
 
         # Get extinction and broker count for merit calculation
         extinction_ebv = cand.get('E_BV', cand.get('ebv', np.nan))
@@ -2218,6 +2219,9 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
             'host_morphology': host_morph,
             'nuclear_offset_arcsec': nuclear_offset,
             'offset_class': offset_class,
+            # Tractor profile and offset in half-light radii (LS DR10 host)
+            'host_tractor_type': host_extra.get('host_tractor_type'),
+            'host_norm_offset': host_extra.get('host_norm_offset'),
             'E_BV': extinction_ebv,
             # TNS cross-match info
             'tns_name': cand.get('tns_name'),
@@ -3851,59 +3855,54 @@ def main():
     logger.info("Successful fits: %d / %d", len(fit_results), len(candidates))
 
     # --- Step 4: Host galaxy morphology classification + nuclear offset ---
+    # Legacy Survey DR10 Tractor host (the association the host photo-z lookup
+    # uses): profile type, Sersic index and dereddened colours. The old
+    # PS1/SkyMapper/GLADE colours on CDS VizieR stopped answering on
+    # 2026-12-13; MorphologyFilter (SDSS answers for dec > -10) is now only the
+    # fallback where Legacy Survey does not answer.
     host_info = {}  # did -> {morphology, nuclear_offset_arcsec, offset_class, ...}
-    if HAS_MORPHOLOGY:
-        logger.info("Classifying host galaxy morphologies for %d candidates...",
-                    len(fit_results))
-        morph_filter = MorphologyFilter(cache_dir='./cache/data')
-        morph_counts = {'elliptical': 0, 'spiral': 0, 'uncertain': 0, 'unknown': 0}
-        offset_counts = {'nuclear': 0, 'offset': 0, 'distant': 0, 'unknown': 0}
-        n_processed = 0
-        n_no_match = 0
-
-        for did in fit_results.keys():
-            cand_row = candidates[candidates['diaObjectId'] == did]
-            if len(cand_row) == 0:
-                n_no_match += 1
-                host_info[did] = {'morphology': 'unknown', 'offset_class': 'unknown'}
-                continue
-
-            ra, dec = float(cand_row.iloc[0]['ra']), float(cand_row.iloc[0]['dec'])
+    pos_by_did = {}
+    for did in fit_results.keys():
+        cand_row = candidates[candidates['diaObjectId'] == did]
+        if len(cand_row) == 0:
+            host_info[did] = {'morphology': 'unknown', 'offset_class': 'unknown'}
+            continue
+        pos_by_did[did] = (float(cand_row.iloc[0]['ra']),
+                           float(cand_row.iloc[0]['dec']))
+    try:
+        from host_galaxy.ls_morphology import classify_many as ls_classify_many
+        dids = list(pos_by_did)
+        for did, res in zip(dids, ls_classify_many([pos_by_did[d] for d in dids])):
+            if res.get('status') != 'failed':
+                host_info[did] = res
+    except Exception as e:  # never let morphology kill the night
+        logger.warning("LS DR10 host morphology failed: %s", e)
+    failed = [d for d in pos_by_did if d not in host_info]
+    morph_filter = MorphologyFilter(cache_dir='./cache/data') if (
+        failed and HAS_MORPHOLOGY) else None
+    n_fallback = 0
+    for did in failed:
+        ra, dec = pos_by_did[did]
+        info = {'morphology': 'unknown', 'offset_class': 'unknown'}
+        if morph_filter is not None:
             try:
                 info = morph_filter.classify_host_galaxy(ra, dec)
-                morph = info.get('morphology', 'unknown')
-                offset_class = info.get('offset_class', 'unknown')
-
-                host_info[did] = info
-                morph_counts[morph] = morph_counts.get(morph, 0) + 1
-                offset_counts[offset_class] = offset_counts.get(offset_class, 0) + 1
-                n_processed += 1
-
-                # Log progress every 10 candidates
-                if n_processed % 10 == 0:
-                    logger.info("  Morphology progress: %d/%d processed",
-                                n_processed, len(fit_results))
-
+                n_fallback += 1
             except Exception as e:
-                logger.warning("Host morphology query failed for %s at (%.3f, %.3f): %s",
-                               did, ra, dec, e)
-                host_info[did] = {'morphology': 'unknown', 'offset_class': 'unknown'}
-                morph_counts['unknown'] += 1
-
-        # Summary breakdown
-        logger.info("Host morphology complete: %d elliptical, %d spiral, "
-                    "%d uncertain, %d unknown (+ %d no coord match)",
-                    morph_counts['elliptical'], morph_counts['spiral'],
-                    morph_counts['uncertain'], morph_counts['unknown'], n_no_match)
-        logger.info("Nuclear offset: %d nuclear (<1\"), %d offset (1-30\"), "
-                    "%d distant (>30\"), %d unknown",
-                    offset_counts['nuclear'], offset_counts['offset'],
-                    offset_counts['distant'], offset_counts['unknown'])
-        if offset_counts['nuclear'] > 0:
-            logger.warning("  *** %d candidates are NUCLEAR (potential AGN/TDE) ***",
-                          offset_counts['nuclear'])
-    else:
-        logger.info("Host morphology: SKIPPED (morphology_filter not available)")
+                logger.warning("Host morphology fallback failed for %s at "
+                               "(%.3f, %.3f): %s", did, ra, dec, e)
+        host_info[did] = info
+    from collections import Counter
+    morph_counts = Counter(h.get('morphology', 'unknown') for h in host_info.values())
+    offset_counts = Counter(h.get('offset_class', 'unknown') for h in host_info.values())
+    logger.info("Host morphology: %s (%d via the SDSS/VizieR fallback)",
+                ', '.join(f'{n} {m}' for m, n in morph_counts.most_common()),
+                n_fallback)
+    logger.info("Nuclear offset: %s",
+                ', '.join(f'{n} {c}' for c, n in offset_counts.most_common()))
+    if offset_counts.get('nuclear', 0) > 0:
+        logger.warning("  *** %d candidates are NUCLEAR (within 1\" of the host "
+                       "centre: potential AGN/TDE) ***", offset_counts['nuclear'])
 
     # --- Step 5: Build summary table with merit scores ---
     summary = build_summary_table(candidates, fit_results, mjd_now, host_info,

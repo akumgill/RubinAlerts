@@ -102,13 +102,58 @@ def _ls_sources(ra: float, dec: float, half_arcsec: float) -> list[dict]:
         # an empty sky region comes back as a non-table response
         logger.debug("LS cat.fits unreadable at %.5f %+.5f: %s", ra, dec, e)
         return []
+    extra = [c for c in _EXTRA_COLUMNS if c in t.colnames]
     out = []
     for row in t:
-        out.append({"ra": float(row["ra"]), "dec": float(row["dec"]),
-                    "type": str(row["type"]).strip(),
-                    "shape_r": float(row["shape_r"]),
-                    "e1": float(row["shape_e1"]), "e2": float(row["shape_e2"])})
+        s = {"ra": float(row["ra"]), "dec": float(row["dec"]),
+             "type": str(row["type"]).strip(),
+             "shape_r": float(row["shape_r"]),
+             "e1": float(row["shape_e1"]), "e2": float(row["shape_e2"])}
+        for c in extra:
+            s[c] = float(row[c])
+        out.append(s)
     return out
+
+
+# Tractor columns kept for host morphology (host_galaxy/ls_morphology.py)
+_EXTRA_COLUMNS = tuple(
+    [f"{k}_{b}" for k in ("flux", "flux_ivar", "mw_transmission")
+     for b in "griz"] + ["sersic", "parallax", "parallax_ivar"])
+
+
+def _finite(x):
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def host_props(host: dict) -> dict:
+    """Morphology inputs of an associated host, JSON-safe (None = missing).
+
+    Magnitudes are AB, corrected for Milky Way extinction, and left out
+    below S/N 3."""
+    def mag(b):
+        f = _finite(host.get(f"flux_{b}"))
+        ivar = _finite(host.get(f"flux_ivar_{b}"))
+        trans = _finite(host.get(f"mw_transmission_{b}"))
+        if f is None or f <= 0 or (ivar is not None and f * math.sqrt(ivar) < 3):
+            return None
+        if trans and trans > 0:
+            f /= trans
+        return round(22.5 - 2.5 * math.log10(f), 3)
+    plx, plx_ivar = _finite(host.get("parallax")), _finite(host.get("parallax_ivar"))
+    plx_snr = (plx * math.sqrt(plx_ivar)) if (plx is not None and plx_ivar) else None
+    return {"type": host["type"], "sersic": _finite(host.get("sersic")),
+            "shape_r": _finite(host.get("shape_r")),
+            "e1": _finite(host.get("e1")), "e2": _finite(host.get("e2")),
+            "r_circ": round(host["r_circ"], 3),
+            "sep_arcsec": round(host["sep_arcsec"], 3),
+            "norm_dist": round(host["norm_dist"], 3),
+            "ra": host["ra"], "dec": host["dec"],
+            **{f"mag_{b}": mag(b) for b in "griz"},
+            "parallax_snr": None if plx_snr is None else round(plx_snr, 2)}
 
 
 def choose_host(ra: float, dec: float, sources: list[dict],
@@ -198,7 +243,9 @@ def lookup(ra: float, dec: float) -> dict:
     out = {"status": "host", "host_ra": host["ra"], "host_dec": host["dec"],
            "host_type": host["type"], "host_sep_arcsec": round(host["sep_arcsec"], 2),
            "host_norm_dist": round(host["norm_dist"], 2),
-           "z_phot": math.nan, "z_phot_err": math.nan}
+           "z_phot": math.nan, "z_phot_err": math.nan,
+           # cached with the lookup so host morphology needs no refetch
+           "host_props": host_props(host)}
     if pz is None:
         out["status"] = "host_no_photoz"
         return out

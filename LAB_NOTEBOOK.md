@@ -615,6 +615,16 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   instance, run sheet came from the new empty one (0 visits).
   restage_prod.py now fails with a reason when the site restarted during the
   run or the plan has 0 visits.
+- **Prod queue now survives deploys (verified Dec 14, 16:05 UT).** With
+  DB_PATH=/app/data/queue.db set, /healthz reports db_on_disk true (15:58).
+  Akum restaged with restage_prod.py (prod run sheet = package except amdy's
+  backup row), then 0c3dcab was pushed (live 16:04:24); run_sheet from prod
+  at 16:05 was identical to the pre-push sheet (19 visits, 6.31 h). So: no
+  restage after a push any more; restage only to stage a new ranking. A
+  deploy takes the site down ~1 min. SEED_DEMO=0 on Render, so no Villar
+  LDSS3 seed. Follow-up: render.yaml and the Dockerfile describe a Docker
+  service that prod is not (native Python 3; build/start commands live in
+  the dashboard); worth correcting so nobody trusts them.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

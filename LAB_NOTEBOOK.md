@@ -147,6 +147,100 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     with host, ranking inputs, verdict line) -> `vet_<night>.pdf`.
   - Baseline for the funnel history: nights/dec15_main (df22eb5): Rubin
     2,825 -> 116 fit -> 35 -> 17 of top 30 -> 12 of 18 scheduled.
+  - Combined run nights/dec15_all (8b41fb7: merged forks + cap + z_best):
+    ZTF fits 45 -> 118 (ATLAS on 100, SALT rescues 185, P(SN) 611 -> 728),
+    but the top 30 is 28 Rubin + 2 ZTF and the schedule 16 Rubin + 0 ZTF.
+    Not a bug: V(z) median 0.71 Rubin (photo-z ~0.35) vs 0.085 ZTF (TNS/NED
+    z ~0.075, below the proposal's 0.1-0.4); ZTF also lower on P (0.37 vs
+    0.66) and LC quality (0.40 vs 0.78). Before tonight every Rubin object
+    had V = 0.085 (the z_best bug), which is what kept ZTF in the plan.
+    FUNNEL SHIFT fired on the orchestrator stages, as it should.
+- **Hostless / photo-z test** (Akum asked if hostless faint objects are
+  worth keeping): our host lookup on 262 TNS SNe Ia (z 0.05-0.5, LS DR10
+  area): 14 (5%) come out hostless, ~6 of them with a galaxy 5-8" away that
+  the 4-DLR rule misses; the rest near r 22.6-24.4 dwarfs or nothing. So
+  hostless faint objects stay dropped. The same test showed DR8 photo-z
+  fails for faint hosts: r <= 21 hosts NMAD 0.03 (2/146 wrongly cut at
+  z <= 0.4); r > 21 NMAD 0.26, 31/35 off by > 0.1, nearly all high, 11 cut
+  wrongly. Script: scratchpad audit/tns_ia_hostless.py (not in repo).
+- **Faint-host photo-z + free-z SALT** (dc1e9f0, Akum: "do both"):
+  `WIDE_HOST_PHOTOZ_MAX_MAG = 21`: a DR8 photo-z of a host fainter than r 21
+  (or undetected in r) is not used (`host_faint_photoz`); cached lookups
+  without host magnitudes are refetched once. A transient r > 20.5 on a host
+  with no usable z (no DR8 photo-z, faint host, error > 0.3) goes to the fit
+  as `z_source = salt_free` (SALT z free in [0.02, 0.8]) and is kept only if
+  SALT is the trusted fit with z <= 0.45, |x1| <= 3, -0.3 <= c <= 0.5; its
+  SALT z feeds V(z), no absolute magnitude from it. Fit cap 150 -> 300.
+  Fink-supplied photo-z (fink_xm) has no host magnitude and is unchanged.
+- **Caching** (Akum: OK to cache along the way): ATLAS batch results kept
+  12 h in ~/.cache/RubinAlerts/atlas (fd06d50). Every run writes
+  `snapshot.pkl` (candidates after selection + TNS xm, broker status, all
+  light curves); `--replay <night dir>` reruns fit -> rank -> schedule on it
+  with no queries, funnel not added to the history (84bcca0). Broker queries
+  are deliberately not cached: the history exists to catch broker outages.
+- **Daily selection** (item 10): `scripts/nightly_selection.sh` (no
+  orchestrator, nights/nightly/, FUNNEL SHIFT lines to runs.txt) run by the
+  Claude desktop scheduled task `rubinalerts-nightly-selection` at 09:30. Not
+  launchd: TCC blocks a launchd bash from ~/Documents ("Operation not
+  permitted") unless bash gets Full Disk Access.
+- **Plan model after reading the LLAMAS cookbook** (1c1c492, 904b59f):
+  - Readout: SLOW 60 s / 2.6 e- is the science mode, FAST 10 s / 12 e- is
+    for centering. `LLAMASConfig.sub_exposures = 3`, `readout_seconds = 60`;
+    every visit is charged `visit_overhead_minutes` = 7 + 2 x 60 s = 9 min,
+    and every split goes through `split_visit` (>= 3 frames, <= 900 s each,
+    10-s rounding). Planner, obsfiles, app ETC, plan export and the LDSS3
+    bridge config (readout 0) all use it, so a 30-min visit is 3x600 s
+    everywhere (was 3x200 / 6x300 depending on the path). May double count if
+    the 7-min calibration already held one readout (Yize's plans: unclear).
+  - NED host z sanity: a NED z is refused if peak_mag - distmod(z) < -21.0
+    (`NED_HOST_MAX_LUMINOSITY`). Dec 15: 4 refused (z 0.95, 2.69, 3.05,
+    0.244), all from a background galaxy or QSO near the SN.
+  - Mandatory reservation order: warm-ups first (by window start), then least
+    slack (window minutes - (exposure + visit overhead)), transit breaking
+    ties. Found by staging: AT2026akwg at P0 took WDFS0956-38's only
+    airmass 1.0-1.2 slot. `test_least_slack_mandatory_is_reserved_first`.
+  - Warm-ups (daefdc9): bright TNS-classified SNe Ia staged as P0 with notes
+    "warm-up (bright TNS SN Ia)"; the bridge tags them `mandatory; warmup`.
+    `tabletop_night.py --no-warmups` to drop.
+  - V(z) prior amplitude 30 -> 5 (Akum, Dec 13). 30 was provisional since
+    August and never fitted or reviewed. V at z 0.075/0.175/0.275/0.375:
+    amp 30 0.08/0.25/0.55/0.85; amp 5 0.34/0.65/0.87/0.97. Sweep on
+    dec15_all top 18 (Rubin/ZTF): 30, 10, 5 -> 18/0; 3 -> 16/2; 1 -> 13/5;
+    off -> 10/8. ZTF loses mostly on P(SN) (0.37 vs 0.65) and LC quality
+    (0.40 vs 0.77), not V(z). Chris to confirm.
+  - No ZTF floor (Akum: "we shouldn't impose an artificial ZTF floor").
+    `tabletop_night.py --min-ztf N` exists (P0 "ZTF slot (hedge)", only picks
+    with >= 10 min + overhead inside airmass/moon limits), default 0.
+    Warm-ups and ZTF slots are different things; a hybrid (first warm-up a
+    classified Ia, then bright unclassified ZTF r <= 19.5) is an option for
+    Chris, not built.
+  - `scripts/plan_options.py`: the same queue through run_nightly under 9
+    option rows (readout, split, WDFS 5 min, no LTT1020, warm-ups 0/2/3,
+    combined) -> Markdown table. Greedy path dependence moves results by
+    +-1 SN, so options within 1 SN are ties.
+  - `scripts/vet_targets.py --names a,b,c` vets named targets (any survey).
+  - Site: every object name links out (AT/SN -> TNS, ZTF id -> Fink ZTF,
+    Rubin diaObjectId -> lsst.fink-portal.org) plus a Legacy Survey viewer
+    link; the old fink-portal.org host no longer resolves.
+  - Night checklist from the cookbook: `docs/design/llamas-night-checklist.md`.
+- **Staged plan, Dec 13 late** (replay nights/dec15_replay of the
+  dec15_final snapshot; V(z) 5, no ZTF floor): 189 candidates (70 Rubin /
+  119 ZTF); top 18 all Rubin, top 30 23/7; 6 NED z refused. Rubin by field:
+  COSMOS 24, ECDFS 14, XMM-LSS 9, EDFS 13, ELAIS-S1 7. Staged on the local
+  site (`tabletop_night.py ... --standards WDFS0238-36,WDFS0956-38 --top 25`):
+  3 warm-ups (SN 2026ajdq, alag, ajya) + 12 Rubin + all 4 WDFS legs, 6.19 h
+  science, nights/dec15_stage/preview.json. The ZTF objects in the top 25
+  don't fit (alsq, amam never inside airmass 1.6; amro below the line).
+  Options (nights/dec15_stage/options.md): slow 3x200 12 SNe; fast readout,
+  1x600 or no warm-ups 14; everything else 13. Package with 17 finders:
+  nights/dec15_package_final. Doc rev 58.
+- **Vetting the staged list** (nights/dec15_stage/vet_dec15_staged.pdf, 15
+  staged + 5 backups): 171141216560218128 (PSF host, photo-z 2.5, flat
+  ~22.2 for 40 d, SALT chi2/dof 37) and 171198427698823285 (flat for 30 d on
+  the nucleus, photo-z 0.465) look like AGN; 171264332324667429 flat and
+  nuclear over 10 d. None of the screens catches "flat for > 30 d at the
+  nucleus" (the long-baseline cut is > 150 d). COSMOS objects have 3 nights
+  each; only AT 2026ameh is clearly rising. Keep/drop is Chris/Akum's call.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

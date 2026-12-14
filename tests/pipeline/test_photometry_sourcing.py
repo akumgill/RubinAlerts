@@ -203,3 +203,37 @@ def test_atlas_batch_results_are_cached(tmp_path, monkeypatch):
     client.fetch_batch_photometry(targets[:1], mjd_min=61360,
                                   cache_dir=str(tmp_path))
     assert calls[-1] == ["a"]
+
+
+def test_replay_fits_snapshot_photometry_without_fetching(monkeypatch):
+    """With photometry given (--replay), fetch_and_fit queries nothing."""
+    class _NoAtlas:
+        def __init__(self, *a, **k):
+            raise AssertionError("ATLAS queried during a replay")
+
+    monkeypatch.setattr(rt, "AtlasClient", _NoAtlas, raising=False)
+    monkeypatch.setattr(rt, "HAS_ATLAS", True)
+    cands = pd.DataFrame([{"diaObjectId": "329.79_1.36", "ra": 329.79,
+                           "dec": 1.36, "brightest_mag": 19.1,
+                           "ztf_oid": "ZTF26aaa"}])
+    phot = {"fink": {}, "ztf": {}, "atlas": {}}
+    out = {}
+    res = rt.fetch_and_fit(None, cands, mjd_now=61265, fetch_ztf=True,
+                           fetch_atlas=True, photometry=phot,
+                           photometry_out=out)
+    assert res == {}
+    assert out == phot
+
+
+def test_snapshot_round_trip(tmp_path):
+    cands = pd.DataFrame([{"diaObjectId": "a", "ra": 1.0, "dec": 2.0}])
+    lc = pd.DataFrame({"mjd": [61380.0], "flux": [10.0], "flux_err": [1.0],
+                       "band": ["r"]})
+    rt.save_snapshot(str(tmp_path), cands, {"Fink": {"ok": True}},
+                     {"fink": {"a": lc}, "ztf": {}, "atlas": {}}, 61389.0,
+                     argv=["61389"])
+    snap = rt.load_snapshot(str(tmp_path))          # the night dir works too
+    assert snap["mjd_now"] == 61389.0
+    assert snap["candidates"].equals(cands)
+    assert snap["photometry"]["fink"]["a"].equals(lc)
+    assert snap["broker_status"] == {"Fink": {"ok": True}}

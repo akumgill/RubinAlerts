@@ -25,7 +25,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -1650,6 +1650,42 @@ def resolve_salt_mode(sky_mode, use_salt_flag, no_salt_flag,
     return bool(want and has_sncosmo)
 
 
+SNAPSHOT_NAME = 'snapshot.pkl'
+
+
+def save_snapshot(night_dir, candidates, broker_status, photometry, mjd_now,
+                  argv=()):
+    """Freeze the fit's inputs (candidates after selection and TNS
+    cross-match, and every light curve fetched) so later runs can start at
+    the fit with --replay instead of querying the brokers again."""
+    import pickle
+    path = os.path.join(night_dir, SNAPSHOT_NAME)
+    snap = {'version': 1, 'created': datetime.now(timezone.utc).isoformat(
+                timespec='seconds'),
+            'commit': funnel._git_commit(), 'mjd_now': float(mjd_now),
+            'argv': list(argv), 'candidates': candidates,
+            'broker_status': broker_status, 'photometry': photometry}
+    try:
+        with open(path, 'wb') as f:
+            pickle.dump(snap, f, protocol=pickle.HIGHEST_PROTOCOL)
+        logger.info("Snapshot of the fit inputs: %s (replay with --replay)", path)
+    except Exception as e:
+        logger.warning("Could not write the snapshot: %s", e)
+    return path
+
+
+def load_snapshot(path):
+    """Read a snapshot written by save_snapshot (a file or its night dir)."""
+    import pickle
+    if os.path.isdir(path):
+        path = os.path.join(path, SNAPSHOT_NAME)
+    with open(path, 'rb') as f:
+        snap = pickle.load(f)
+    if snap.get('version') != 1:
+        raise ValueError(f"unknown snapshot version in {path}")
+    return snap
+
+
 def salt_free_z_verdict(salt, fit_method, max_z=None):
     """Whether a free-z SALT fit qualifies an object with no usable redshift.
 
@@ -1674,7 +1710,7 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                   prefilter_min_sources=0, use_salt=False, redshifts=None,
                   max_rise_time=30.0, max_phase_days=25.0,
                   max_baseline_days=150.0, ebv_lookup=None,
-                  salt_rescue_cap=300):
+                  salt_rescue_cap=300, photometry=None, photometry_out=None):
     """Fetch light curves from all surveys and run peak fitting for each candidate.
 
     Two-pass approach:
@@ -1696,6 +1732,10 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                  Old style {did: float} is still accepted (treated as an
                  external spec-z, i.e. fixed in the fit).
       ebv_lookup: Optional {did: E(B-V)} for the SALT MW-dust component.
+      photometry: Optional {'fink', 'ztf', 'atlas': {did: DataFrame}} from a
+                 snapshot (--replay): nothing is fetched, the fit runs on it.
+      photometry_out: Optional dict, filled with the photometry used, in the
+                 same form (for the snapshot).
       salt_rescue_cap: Max number of SALT "rescue" fits per run — objects that
                  FAILED the generic Villar/parabola gate still get a SALT
                  attempt (in encounter order) up to this cap; a good template
@@ -1741,258 +1781,269 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
     # MJD lower bound for ATLAS queries (avoid fetching years of old data)
     atlas_mjd_min = mjd_now - 30  # 30 days back
 
-    # ---- Pass 1: Fetch Fink photometry and identify bright candidates ----
-    # Breaker thresholds come from core.fink_breaker (FINK_MAX_CONSECUTIVE_FAILURES, ...).
-    fink_data = {}  # did -> DataFrame
-    bright_for_atlas = []  # (did, ra, dec) for candidates brighter than cut
+    if photometry is not None:
+        fink_data = dict(photometry.get('fink') or {})
+        ztf_data = dict(photometry.get('ztf') or {})
+        atlas_data = dict(photometry.get('atlas') or {})
+        logger.info("Photometry from the snapshot: %d Fink LSST, %d ZTF, "
+                    "%d ATLAS light curves", len(fink_data), len(ztf_data),
+                    len(atlas_data))
+    else:
+        # ---- Pass 1: Fetch Fink photometry and identify bright candidates ----
+        # Breaker thresholds come from core.fink_breaker (FINK_MAX_CONSECUTIVE_FAILURES, ...).
+        fink_data = {}  # did -> DataFrame
+        bright_for_atlas = []  # (did, ra, dec) for candidates brighter than cut
 
-    if fink is None:
-        logger.warning("Fink API unavailable — trying ALeRCE-LSST for Rubin photometry")
-        # Fall back to ALeRCE-LSST for Rubin photometry
-        alerce_lsst = None
-        if HAS_ALERCE:
-            try:
-                alerce_lsst = AlerceClient(survey='lsst', use_db=False)
-                logger.info("ALeRCE-LSST client initialized for Rubin photometry fallback")
-            except Exception as e:
-                logger.warning("Could not initialize ALeRCE-LSST client: %s", e)
-
-        # Build lookup of ALeRCE-LSST OIDs for each candidate
-        alerce_oid_lookup = {}
-        for _, row in candidates_df.iterrows():
-            did = row['diaObjectId']
-            # Try ALeRCE-LSST object ID first, then the general object_id
-            alerce_oid = None
-            for col in ['object_id_ALeRCE-LSST', 'rubin_dia_object_id', 'object_id']:
-                if col in row.index and pd.notna(row.get(col)) and str(row[col]).strip():
-                    alerce_oid = str(row[col]).strip()
-                    break
-            if alerce_oid:
-                alerce_oid_lookup[did] = alerce_oid
-
-        if alerce_lsst is not None and alerce_oid_lookup:
-            consecutive_failures = 0
-            for i, did in enumerate(dia_ids):
-                if consecutive_failures >= FINK_MAX_CONSECUTIVE_FAILURES:
-                    break
-                alerce_oid = alerce_oid_lookup.get(did)
-                if not alerce_oid:
-                    continue
-                logger.info("[%d/%d] ALeRCE-LSST (Rubin): %s", i + 1, len(dia_ids), alerce_oid)
+        if fink is None:
+            logger.warning("Fink API unavailable — trying ALeRCE-LSST for Rubin photometry")
+            # Fall back to ALeRCE-LSST for Rubin photometry
+            alerce_lsst = None
+            if HAS_ALERCE:
                 try:
-                    lc = alerce_lsst.get_light_curve(alerce_oid)
-                    if lc is not None and len(lc) > 0:
-                        fink_data[did] = lc
-                        consecutive_failures = 0
-                        # Check brightness for ATLAS
-                        if fetch_atlas and 'magnitude' in lc.columns:
-                            mags = pd.to_numeric(lc['magnitude'], errors='coerce')
-                            brightest = mags.dropna().min()
-                            if np.isfinite(brightest) and brightest < ATLAS_BRIGHT_MAG_CUT:
-                                ra, dec = coord_lookup.get(did, (np.nan, np.nan))
-                                if np.isfinite(ra) and np.isfinite(dec):
-                                    bright_for_atlas.append((str(did), ra, dec))
-                    else:
-                        consecutive_failures += 1
+                    alerce_lsst = AlerceClient(survey='lsst', use_db=False)
+                    logger.info("ALeRCE-LSST client initialized for Rubin photometry fallback")
                 except Exception as e:
-                    logger.debug("  ALeRCE-LSST error for %s: %s", alerce_oid, e)
-                    consecutive_failures += 1
-            logger.info("ALeRCE-LSST fallback: %d/%d candidates have Rubin photometry",
-                        len(fink_data), len(dia_ids))
+                    logger.warning("Could not initialize ALeRCE-LSST client: %s", e)
+
+            # Build lookup of ALeRCE-LSST OIDs for each candidate
+            alerce_oid_lookup = {}
+            for _, row in candidates_df.iterrows():
+                did = row['diaObjectId']
+                # Try ALeRCE-LSST object ID first, then the general object_id
+                alerce_oid = None
+                for col in ['object_id_ALeRCE-LSST', 'rubin_dia_object_id', 'object_id']:
+                    if col in row.index and pd.notna(row.get(col)) and str(row[col]).strip():
+                        alerce_oid = str(row[col]).strip()
+                        break
+                if alerce_oid:
+                    alerce_oid_lookup[did] = alerce_oid
+
+            if alerce_lsst is not None and alerce_oid_lookup:
+                consecutive_failures = 0
+                for i, did in enumerate(dia_ids):
+                    if consecutive_failures >= FINK_MAX_CONSECUTIVE_FAILURES:
+                        break
+                    alerce_oid = alerce_oid_lookup.get(did)
+                    if not alerce_oid:
+                        continue
+                    logger.info("[%d/%d] ALeRCE-LSST (Rubin): %s", i + 1, len(dia_ids), alerce_oid)
+                    try:
+                        lc = alerce_lsst.get_light_curve(alerce_oid)
+                        if lc is not None and len(lc) > 0:
+                            fink_data[did] = lc
+                            consecutive_failures = 0
+                            # Check brightness for ATLAS
+                            if fetch_atlas and 'magnitude' in lc.columns:
+                                mags = pd.to_numeric(lc['magnitude'], errors='coerce')
+                                brightest = mags.dropna().min()
+                                if np.isfinite(brightest) and brightest < ATLAS_BRIGHT_MAG_CUT:
+                                    ra, dec = coord_lookup.get(did, (np.nan, np.nan))
+                                    if np.isfinite(ra) and np.isfinite(dec):
+                                        bright_for_atlas.append((str(did), ra, dec))
+                        else:
+                            consecutive_failures += 1
+                    except Exception as e:
+                        logger.debug("  ALeRCE-LSST error for %s: %s", alerce_oid, e)
+                        consecutive_failures += 1
+                logger.info("ALeRCE-LSST fallback: %d/%d candidates have Rubin photometry",
+                            len(fink_data), len(dia_ids))
+            else:
+                logger.warning("No ALeRCE-LSST fallback available — no Rubin photometry this run")
+                # Fall back to broker-reported magnitudes for ATLAS brightness cut
+                if fetch_atlas:
+                    for _, row in candidates_df.iterrows():
+                        did = row['diaObjectId']
+                        mag_val = None
+                        for col in ['peak_mag', 'magnitude', 'last_mag', 'meanmag']:
+                            if col in row.index and pd.notna(row.get(col)):
+                                mag_val = float(row[col])
+                                break
+                        if mag_val is not None and mag_val < ATLAS_BRIGHT_MAG_CUT:
+                            ra, dec = coord_lookup.get(did, (np.nan, np.nan))
+                            if np.isfinite(ra) and np.isfinite(dec):
+                                bright_for_atlas.append((str(did), ra, dec))
+                    if bright_for_atlas:
+                        logger.info("ATLAS pre-filter (from broker mags): %d candidates < %.1f mag",
+                                    len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
         else:
-            logger.warning("No ALeRCE-LSST fallback available — no Rubin photometry this run")
-            # Fall back to broker-reported magnitudes for ATLAS brightness cut
-            if fetch_atlas:
-                for _, row in candidates_df.iterrows():
-                    did = row['diaObjectId']
-                    mag_val = None
-                    for col in ['peak_mag', 'magnitude', 'last_mag', 'meanmag']:
-                        if col in row.index and pd.notna(row.get(col)):
-                            mag_val = float(row[col])
-                            break
-                    if mag_val is not None and mag_val < ATLAS_BRIGHT_MAG_CUT:
+            # Pause-and-resume circuit breaker: on a run of consecutive *transport*
+            # errors we cool down (sleep) and reset rather than aborting the night.
+            # An empty light curve (object queried OK, no photometry) is NOT a
+            # failure — it's just skipped. The breaker decision logic lives in the
+            # pure, testable FinkBreaker helper; the sleep stays here.
+            breaker = FinkBreaker()
+            fink_empty = 0
+            # Skip Fink-LSST for objects POSITIVELY identified as ZTF-only: they
+            # carry a ZTF id but no Rubin id, so Fink-LSST can never have them —
+            # one wasted /sources fetch each, and during a dark Rubin stream (the
+            # 2026-08 storm) that is the whole list. Their light curves come from
+            # the Fink-ZTF batch below. Candidates with no ZTF id (DDF/Fink-native)
+            # are always fetched, so this never changes normal-operation behaviour.
+            def _is_ztf_only(_row):
+                _rid = _row.get('rubin_dia_object_id')
+                has_rubin = (pd.notna(_rid) and str(_rid).strip()) or \
+                    str(_row['diaObjectId']).isdigit()
+                has_ztf = any(
+                    pd.notna(_row.get(c)) and str(_row.get(c)).strip()
+                    for c in ('ztf_oid', 'object_id_Fink-ZTF', 'object_id_ALeRCE-ZTF'))
+                return has_ztf and not has_rubin
+            skip_ztf_only = {str(r['diaObjectId']) for _, r in candidates_df.iterrows()
+                             if _is_ztf_only(r)}
+            n_no_rubin = sum(1 for d in dia_ids if str(d) in skip_ztf_only)
+            for i, did in enumerate(dia_ids):
+                if str(did) in skip_ztf_only:
+                    continue  # ZTF-only object → Fink-LSST cannot have it
+                action = breaker.decide()
+                if action == ACTION_COOLDOWN:
+                    logger.warning("Fink: %d consecutive transport failures — "
+                                   "cooling down %ds (cooldown %d/%d), then resuming",
+                                   breaker.consecutive_failures,
+                                   FINK_COOLDOWN_SECONDS,
+                                   breaker.cooldowns_used + 1, FINK_MAX_COOLDOWNS)
+                    time.sleep(FINK_COOLDOWN_SECONDS)
+                    breaker.record_cooldown()
+                elif action == ACTION_PROCEED:
+                    # Cooldown budget exhausted: stop sleeping but keep going.
+                    logger.warning("Fink: cooldown budget exhausted (%d) — "
+                                   "continuing without further pauses",
+                                   FINK_MAX_COOLDOWNS)
+                    breaker.record_cooldown()  # resets streak so we don't re-trip every row
+
+                logger.info("[%d/%d] Fink: %s", i + 1, len(dia_ids), did)
+                fink_lc = fink.get_light_curve(str(did), include_forced=True)
+
+                if fink_lc is None:
+                    # Transport error — counts toward the breaker.
+                    breaker.record_failure()
+                    logger.warning("  Fink transport error (consecutive: %d/%d)",
+                                   breaker.consecutive_failures,
+                                   FINK_MAX_CONSECUTIVE_FAILURES)
+                    continue
+                if len(fink_lc) == 0:
+                    # Queried OK, no photometry — NOT a failure; just skip.
+                    breaker.record_success()
+                    fink_empty += 1
+                    continue
+
+                # Success — reset the consecutive-failure streak.
+                breaker.record_success()
+                fink_data[did] = fink_lc
+
+                # Check if any Rubin detection is brighter than the ATLAS cut
+                if fetch_atlas and 'magnitude' in fink_lc.columns:
+                    mags = pd.to_numeric(fink_lc['magnitude'], errors='coerce')
+                    brightest = mags.dropna().min()
+                    if np.isfinite(brightest) and brightest < ATLAS_BRIGHT_MAG_CUT:
                         ra, dec = coord_lookup.get(did, (np.nan, np.nan))
                         if np.isfinite(ra) and np.isfinite(dec):
                             bright_for_atlas.append((str(did), ra, dec))
-                if bright_for_atlas:
-                    logger.info("ATLAS pre-filter (from broker mags): %d candidates < %.1f mag",
-                                len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
-    else:
-        # Pause-and-resume circuit breaker: on a run of consecutive *transport*
-        # errors we cool down (sleep) and reset rather than aborting the night.
-        # An empty light curve (object queried OK, no photometry) is NOT a
-        # failure — it's just skipped. The breaker decision logic lives in the
-        # pure, testable FinkBreaker helper; the sleep stays here.
-        breaker = FinkBreaker()
-        fink_empty = 0
-        # Skip Fink-LSST for objects POSITIVELY identified as ZTF-only: they
-        # carry a ZTF id but no Rubin id, so Fink-LSST can never have them —
-        # one wasted /sources fetch each, and during a dark Rubin stream (the
-        # 2026-08 storm) that is the whole list. Their light curves come from
-        # the Fink-ZTF batch below. Candidates with no ZTF id (DDF/Fink-native)
-        # are always fetched, so this never changes normal-operation behaviour.
-        def _is_ztf_only(_row):
-            _rid = _row.get('rubin_dia_object_id')
-            has_rubin = (pd.notna(_rid) and str(_rid).strip()) or \
-                str(_row['diaObjectId']).isdigit()
-            has_ztf = any(
-                pd.notna(_row.get(c)) and str(_row.get(c)).strip()
-                for c in ('ztf_oid', 'object_id_Fink-ZTF', 'object_id_ALeRCE-ZTF'))
-            return has_ztf and not has_rubin
-        skip_ztf_only = {str(r['diaObjectId']) for _, r in candidates_df.iterrows()
-                         if _is_ztf_only(r)}
-        n_no_rubin = sum(1 for d in dia_ids if str(d) in skip_ztf_only)
-        for i, did in enumerate(dia_ids):
-            if str(did) in skip_ztf_only:
-                continue  # ZTF-only object → Fink-LSST cannot have it
-            action = breaker.decide()
-            if action == ACTION_COOLDOWN:
-                logger.warning("Fink: %d consecutive transport failures — "
-                               "cooling down %ds (cooldown %d/%d), then resuming",
-                               breaker.consecutive_failures,
-                               FINK_COOLDOWN_SECONDS,
-                               breaker.cooldowns_used + 1, FINK_MAX_COOLDOWNS)
-                time.sleep(FINK_COOLDOWN_SECONDS)
-                breaker.record_cooldown()
-            elif action == ACTION_PROCEED:
-                # Cooldown budget exhausted: stop sleeping but keep going.
-                logger.warning("Fink: cooldown budget exhausted (%d) — "
-                               "continuing without further pauses",
-                               FINK_MAX_COOLDOWNS)
-                breaker.record_cooldown()  # resets streak so we don't re-trip every row
 
-            logger.info("[%d/%d] Fink: %s", i + 1, len(dia_ids), did)
-            fink_lc = fink.get_light_curve(str(did), include_forced=True)
+            logger.info("Fink photometry: %d/%d candidates have data "
+                        "(%d empty-OK, %d cooldowns, %d skipped: no Rubin ID)",
+                        len(fink_data), len(dia_ids), fink_empty,
+                        breaker.cooldowns_used, n_no_rubin)
+            funnel.register(candidates_df)
+            funnel.record('photometry: Fink LSST light curve', list(fink_data),
+                          inp=[d for d in dia_ids if str(d) not in skip_ztf_only],
+                          chain='phot:fink',
+                          note=f'{fink_empty} empty, {n_no_rubin} ZTF-only not queried')
 
-            if fink_lc is None:
-                # Transport error — counts toward the breaker.
-                breaker.record_failure()
-                logger.warning("  Fink transport error (consecutive: %d/%d)",
-                               breaker.consecutive_failures,
-                               FINK_MAX_CONSECUTIVE_FAILURES)
-                continue
-            if len(fink_lc) == 0:
-                # Queried OK, no photometry — NOT a failure; just skip.
-                breaker.record_success()
-                fink_empty += 1
-                continue
+        # ---- Batch ZTF photometry: Fink-ZTF (live) preferred, ALeRCE fallback ----
+        # Objects discovered from ZTF carry a ztf_oid; pull their light curves from
+        # the live Fink-ZTF portal first (Rubin/Fink-LSST is dark and ALeRCE stale
+        # during the 2026-08 storm), then fall back to ALeRCE positional match for
+        # anything not yet covered. Get the LC from wherever the object was seen.
+        ztf_data = {}  # str(did) -> DataFrame (nJy format)
+        if fetch_ztf:
+            ztf_oid_lookup = {}
+            for _, row in candidates_df.iterrows():
+                did = str(row['diaObjectId'])
+                for col in ('ztf_oid', 'object_id_Fink-ZTF', 'object_id_ALeRCE-ZTF'):
+                    if col in row.index and pd.notna(row.get(col)) and str(row[col]).strip():
+                        ztf_oid_lookup[did] = str(row[col]).strip()
+                        break
+            if ztf_oid_lookup:
+                try:
+                    from broker_clients.fink_ztf_client import FinkZTFClient
+                    ztf_data = fetch_finkztf_photometry_batch(FinkZTFClient(), ztf_oid_lookup)
+                except Exception as e:
+                    logger.warning("Fink-ZTF photometry batch failed: %s", e)
 
-            # Success — reset the consecutive-failure streak.
-            breaker.record_success()
-            fink_data[did] = fink_lc
-
-            # Check if any Rubin detection is brighter than the ATLAS cut
-            if fetch_atlas and 'magnitude' in fink_lc.columns:
-                mags = pd.to_numeric(fink_lc['magnitude'], errors='coerce')
-                brightest = mags.dropna().min()
-                if np.isfinite(brightest) and brightest < ATLAS_BRIGHT_MAG_CUT:
+            if HAS_ALERCE:
+                # The ALeRCE ZTF database froze at MJD 61229.5. Its detections are
+                # archival, but still worth having: years of ZTF history at a
+                # Rubin position is what the long-baseline gate below catches as
+                # AGN/variable (5 of 14 such drops on 2026-12-13).
+                newest = _ALERCE_NEWEST.get('mjd', np.nan)
+                if np.isfinite(newest) and newest < mjd_now - 30:
+                    logger.info("ALeRCE-ZTF photometry: archival only (database "
+                                "newest MJD %.1f), used for long-baseline "
+                                "variability", newest)
+                covered = {str(k) for k in ztf_data}
+                ztf_positions = []
+                for did in dia_ids:
+                    if str(did) in covered:
+                        continue
                     ra, dec = coord_lookup.get(did, (np.nan, np.nan))
                     if np.isfinite(ra) and np.isfinite(dec):
-                        bright_for_atlas.append((str(did), ra, dec))
+                        ztf_positions.append((str(did), ra, dec))
+                if ztf_positions:
+                    for pid, df in fetch_ztf_photometry_batch(
+                            ztf_positions, radius_arcsec=2.0).items():
+                        ztf_data.setdefault(pid, df)
 
-        logger.info("Fink photometry: %d/%d candidates have data "
-                    "(%d empty-OK, %d cooldowns, %d skipped: no Rubin ID)",
-                    len(fink_data), len(dia_ids), fink_empty,
-                    breaker.cooldowns_used, n_no_rubin)
-        funnel.register(candidates_df)
-        funnel.record('photometry: Fink LSST light curve', list(fink_data),
-                      inp=[d for d in dia_ids if str(d) not in skip_ztf_only],
-                      chain='phot:fink',
-                      note=f'{fink_empty} empty, {n_no_rubin} ZTF-only not queried')
+        if fetch_ztf:
+            funnel.register(candidates_df)
+            funnel.record('photometry: ZTF light curve (Fink-ZTF, ALeRCE)',
+                          list(ztf_data), inp=list(dia_ids), chain='phot:ztf')
+        # ---- ATLAS for candidates whose light curve would fail the fit gate ----
+        # Candidates with no Rubin light curve (ZTF-only) are judged on broker
+        # magnitudes. Only those whose ZTF light curve would fail the fit-loop
+        # quality gate are sent, brightest first and at most ATLAS_MAX_EXTRA:
+        # ATLAS works through one user's tasks at roughly 15 s each, so ~300
+        # objects would overrun the client's 30-min poll timeout.
+        if fetch_atlas:
+            queued = {d for d, _, _ in bright_for_atlas} | {str(d) for d in fink_data}
+            extra = [t for t in atlas_targets_from_broker_mags(candidates_df,
+                                                               skip_ids=queued)
+                     if not lc_passes_quality_gate(ztf_data.get(t[0]),
+                                                   min_snr_points, min_bands)]
+            if len(extra) > ATLAS_MAX_EXTRA:
+                logger.info("ATLAS: %d thin-light-curve candidates; keeping the "
+                            "brightest %d", len(extra), ATLAS_MAX_EXTRA)
+                extra = extra[:ATLAS_MAX_EXTRA]
+            if extra:
+                logger.info("ATLAS: +%d candidates without a Rubin light curve "
+                            "whose ZTF light curve fails the fit gate (broker mag "
+                            "< %.1f)", len(extra), ATLAS_BRIGHT_MAG_CUT)
+                bright_for_atlas = bright_for_atlas + extra
 
-    # ---- Batch ZTF photometry: Fink-ZTF (live) preferred, ALeRCE fallback ----
-    # Objects discovered from ZTF carry a ztf_oid; pull their light curves from
-    # the live Fink-ZTF portal first (Rubin/Fink-LSST is dark and ALeRCE stale
-    # during the 2026-08 storm), then fall back to ALeRCE positional match for
-    # anything not yet covered. Get the LC from wherever the object was seen.
-    ztf_data = {}  # str(did) -> DataFrame (nJy format)
-    if fetch_ztf:
-        ztf_oid_lookup = {}
-        for _, row in candidates_df.iterrows():
-            did = str(row['diaObjectId'])
-            for col in ('ztf_oid', 'object_id_Fink-ZTF', 'object_id_ALeRCE-ZTF'):
-                if col in row.index and pd.notna(row.get(col)) and str(row[col]).strip():
-                    ztf_oid_lookup[did] = str(row[col]).strip()
-                    break
-        if ztf_oid_lookup:
+        # ---- Batch ATLAS for bright candidates ----
+        atlas_data = {}  # did -> DataFrame (nJy format)
+        if fetch_atlas and bright_for_atlas and HAS_ATLAS:
+            logger.info("ATLAS: %d candidates brighter than %.1f mag — submitting batch",
+                         len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
             try:
-                from broker_clients.fink_ztf_client import FinkZTFClient
-                ztf_data = fetch_finkztf_photometry_batch(FinkZTFClient(), ztf_oid_lookup)
+                atlas_client = AtlasClient()
+                batch_phot = atlas_client.fetch_batch_photometry(
+                    bright_for_atlas, mjd_min=atlas_mjd_min)
+                for oid, by_filter in batch_phot.items():
+                    atlas_df = _atlas_filter_to_nJy(by_filter)
+                    if atlas_df is not None and len(atlas_df) > 0:
+                        atlas_data[oid] = atlas_df
+                logger.info("ATLAS: %d/%d candidates returned photometry",
+                             len(atlas_data), len(bright_for_atlas))
             except Exception as e:
-                logger.warning("Fink-ZTF photometry batch failed: %s", e)
+                logger.warning("ATLAS batch fetch failed: %s", e)
+            funnel.register(candidates_df)
+            funnel.record('photometry: ATLAS forced photometry', list(atlas_data),
+                          inp=[d for d, _, _ in bright_for_atlas], chain='phot:atlas')
+        elif fetch_atlas and not bright_for_atlas:
+            logger.info("ATLAS: no candidates brighter than %.1f mag — skipping",
+                         ATLAS_BRIGHT_MAG_CUT)
 
-        if HAS_ALERCE:
-            # The ALeRCE ZTF database froze at MJD 61229.5. Its detections are
-            # archival, but still worth having: years of ZTF history at a
-            # Rubin position is what the long-baseline gate below catches as
-            # AGN/variable (5 of 14 such drops on 2026-12-13).
-            newest = _ALERCE_NEWEST.get('mjd', np.nan)
-            if np.isfinite(newest) and newest < mjd_now - 30:
-                logger.info("ALeRCE-ZTF photometry: archival only (database "
-                            "newest MJD %.1f), used for long-baseline "
-                            "variability", newest)
-            covered = {str(k) for k in ztf_data}
-            ztf_positions = []
-            for did in dia_ids:
-                if str(did) in covered:
-                    continue
-                ra, dec = coord_lookup.get(did, (np.nan, np.nan))
-                if np.isfinite(ra) and np.isfinite(dec):
-                    ztf_positions.append((str(did), ra, dec))
-            if ztf_positions:
-                for pid, df in fetch_ztf_photometry_batch(
-                        ztf_positions, radius_arcsec=2.0).items():
-                    ztf_data.setdefault(pid, df)
-
-    if fetch_ztf:
-        funnel.register(candidates_df)
-        funnel.record('photometry: ZTF light curve (Fink-ZTF, ALeRCE)',
-                      list(ztf_data), inp=list(dia_ids), chain='phot:ztf')
-    # ---- ATLAS for candidates whose light curve would fail the fit gate ----
-    # Candidates with no Rubin light curve (ZTF-only) are judged on broker
-    # magnitudes. Only those whose ZTF light curve would fail the fit-loop
-    # quality gate are sent, brightest first and at most ATLAS_MAX_EXTRA:
-    # ATLAS works through one user's tasks at roughly 15 s each, so ~300
-    # objects would overrun the client's 30-min poll timeout.
-    if fetch_atlas:
-        queued = {d for d, _, _ in bright_for_atlas} | {str(d) for d in fink_data}
-        extra = [t for t in atlas_targets_from_broker_mags(candidates_df,
-                                                           skip_ids=queued)
-                 if not lc_passes_quality_gate(ztf_data.get(t[0]),
-                                               min_snr_points, min_bands)]
-        if len(extra) > ATLAS_MAX_EXTRA:
-            logger.info("ATLAS: %d thin-light-curve candidates; keeping the "
-                        "brightest %d", len(extra), ATLAS_MAX_EXTRA)
-            extra = extra[:ATLAS_MAX_EXTRA]
-        if extra:
-            logger.info("ATLAS: +%d candidates without a Rubin light curve "
-                        "whose ZTF light curve fails the fit gate (broker mag "
-                        "< %.1f)", len(extra), ATLAS_BRIGHT_MAG_CUT)
-            bright_for_atlas = bright_for_atlas + extra
-
-    # ---- Batch ATLAS for bright candidates ----
-    atlas_data = {}  # did -> DataFrame (nJy format)
-    if fetch_atlas and bright_for_atlas and HAS_ATLAS:
-        logger.info("ATLAS: %d candidates brighter than %.1f mag — submitting batch",
-                     len(bright_for_atlas), ATLAS_BRIGHT_MAG_CUT)
-        try:
-            atlas_client = AtlasClient()
-            batch_phot = atlas_client.fetch_batch_photometry(
-                bright_for_atlas, mjd_min=atlas_mjd_min)
-            for oid, by_filter in batch_phot.items():
-                atlas_df = _atlas_filter_to_nJy(by_filter)
-                if atlas_df is not None and len(atlas_df) > 0:
-                    atlas_data[oid] = atlas_df
-            logger.info("ATLAS: %d/%d candidates returned photometry",
-                         len(atlas_data), len(bright_for_atlas))
-        except Exception as e:
-            logger.warning("ATLAS batch fetch failed: %s", e)
-        funnel.register(candidates_df)
-        funnel.record('photometry: ATLAS forced photometry', list(atlas_data),
-                      inp=[d for d, _, _ in bright_for_atlas], chain='phot:atlas')
-    elif fetch_atlas and not bright_for_atlas:
-        logger.info("ATLAS: no candidates brighter than %.1f mag — skipping",
-                     ATLAS_BRIGHT_MAG_CUT)
+    if photometry_out is not None:
+        photometry_out.update(fink=fink_data, ztf=ztf_data, atlas=atlas_data)
 
     # ---- Photometry coverage guard: 0 light curves is a sourcing failure ----
     n_cov, n_tot = photometry_coverage(dia_ids, fink_data, ztf_data, atlas_data)
@@ -3779,6 +3830,11 @@ def main():
     parser.add_argument('--fit-cap', type=int, default=WIDE_FIT_CAP,
                         help='Wide mode: max objects sent to photometry+fitting '
                              f'(default: {WIDE_FIT_CAP})')
+    parser.add_argument('--replay', default=None, metavar='SNAPSHOT',
+                        help='Rerun from the fit on with the candidates and '
+                             'light curves frozen in an earlier run\'s '
+                             'snapshot.pkl: no broker, TNS or photometry '
+                             'queries; the funnel is not added to the history')
     parser.add_argument('--funnel-history', default=funnel.DEFAULT_HISTORY,
                         help='JSON-lines file each run appends its stage '
                              'funnel to and is compared with (default '
@@ -3879,6 +3935,22 @@ def main():
                   'argv': ' '.join(sys.argv[1:])})
     funnel_history = (None if str(args.funnel_history).lower() == 'none'
                       else args.funnel_history)
+    snapshot = None
+    if args.replay:
+        snapshot = load_snapshot(args.replay)
+        # the history tracks the brokers; a replay saw none of them
+        funnel_history = None
+        led = funnel.active()
+        if led is not None:
+            led.meta['replay_of'] = os.path.abspath(args.replay)
+        logger.info("REPLAY of %s (run %s at commit %s): candidates and light "
+                    "curves frozen, nothing fetched", args.replay,
+                    snapshot.get('created', '?'), snapshot.get('commit', '?'))
+        if abs(float(snapshot.get('mjd_now', mjd_now)) - mjd_now) > 1e-6:
+            logger.error("Snapshot is for MJD %.3f, not %.3f: rerun with the "
+                         "snapshot's MJD", snapshot['mjd_now'], mjd_now)
+            funnel.discard()
+            sys.exit(1)
 
     def _finish_funnel():
         if funnel_history is None:
@@ -3891,99 +3963,106 @@ def main():
             return
         funnel.finish(night_dir, history_path=funnel_history, log=logger)
 
-    # --- Step 1: Connect to Fink ---
-    fink = FinkLSSTClient()
-    fink_available = fink.available
-    if not fink_available:
-        logger.warning("Fink LSST API not reachable — will use other brokers only")
-    else:
-        logger.info("Fink LSST API: connected")
+    if snapshot is None:
+        # --- Step 1: Connect to Fink ---
+        fink = FinkLSSTClient()
+        fink_available = fink.available
+        if not fink_available:
+            logger.warning("Fink LSST API not reachable — will use other brokers only")
+        else:
+            logger.info("Fink LSST API: connected")
 
-    # --- Step 2: Query all brokers, merge, deduplicate, screen variables ---
-    if args.fink_only and not fink_available:
-        logger.error("--fink-only mode but Fink API is not reachable")
-        sys.exit(1)
-    if args.fink_only:
-        logger.info("Mode: Fink only (--fink-only)")
-    elif fink_available:
-        logger.info("Mode: All brokers (Fink + ANTARES + ALeRCE-ZTF + ALeRCE-LSST)")
-    else:
-        logger.info("Mode: Non-Fink brokers only (ANTARES + ALeRCE-ZTF + ALeRCE-LSST)")
-    if args.sky_mode == 'wide':
-        logger.info("Sky mode: WIDE (r<=%.1f, z<=%.1f, dec<=%+.0f, fit cap %d)",
-                    args.max_mag, args.max_z, args.dec_limit, args.fit_cap)
-        logger.info("Wide brokers: Fink LSST + live ALeRCE-ZTF "
-                    "(ANTARES/ALeRCE-LSST remain DDF-cone only)")
-    candidates, broker_status = fetch_all_broker_candidates(
-        fink if fink_available else None,
-        min_prob=args.min_prob,
-        days_back=args.days_back,
-        # Wide mode needs a deep slice of the whole-sky stream to select from;
-        # the legacy default only skims the latest few hundred alerts.
-        n_fetch=max(args.max_candidates, 2000) if args.sky_mode == 'wide'
-                else args.max_candidates,
-        sky_mode=args.sky_mode,
-        mjd_now=mjd_now,
-        wide_kwargs={'dec_limit': args.dec_limit, 'max_mag': args.max_mag,
-                     'max_z': args.max_z, 'fit_cap': args.fit_cap},
-        fink_only=args.fink_only,
-        host_photoz=not args.no_host_photoz,
-    )
+        # --- Step 2: Query all brokers, merge, deduplicate, screen variables ---
+        if args.fink_only and not fink_available:
+            logger.error("--fink-only mode but Fink API is not reachable")
+            sys.exit(1)
+        if args.fink_only:
+            logger.info("Mode: Fink only (--fink-only)")
+        elif fink_available:
+            logger.info("Mode: All brokers (Fink + ANTARES + ALeRCE-ZTF + ALeRCE-LSST)")
+        else:
+            logger.info("Mode: Non-Fink brokers only (ANTARES + ALeRCE-ZTF + ALeRCE-LSST)")
+        if args.sky_mode == 'wide':
+            logger.info("Sky mode: WIDE (r<=%.1f, z<=%.1f, dec<=%+.0f, fit cap %d)",
+                        args.max_mag, args.max_z, args.dec_limit, args.fit_cap)
+            logger.info("Wide brokers: Fink LSST + live ALeRCE-ZTF "
+                        "(ANTARES/ALeRCE-LSST remain DDF-cone only)")
+        candidates, broker_status = fetch_all_broker_candidates(
+            fink if fink_available else None,
+            min_prob=args.min_prob,
+            days_back=args.days_back,
+            # Wide mode needs a deep slice of the whole-sky stream to select from;
+            # the legacy default only skims the latest few hundred alerts.
+            n_fetch=max(args.max_candidates, 2000) if args.sky_mode == 'wide'
+                    else args.max_candidates,
+            sky_mode=args.sky_mode,
+            mjd_now=mjd_now,
+            wide_kwargs={'dec_limit': args.dec_limit, 'max_mag': args.max_mag,
+                         'max_z': args.max_z, 'fit_cap': args.fit_cap},
+            fink_only=args.fink_only,
+            host_photoz=not args.no_host_photoz,
+        )
 
-    # Emit broker-liveness sidecar early so it survives even an early exit.
-    try:
-        write_broker_status(broker_status, night_dir)
-    except Exception as e:
-        logger.warning("Could not write broker_status.json: %s", e)
-    log_broker_status(broker_status)
-
-    if len(candidates) == 0:
-        logger.error("No candidates found")
-        _finish_funnel()
-        sys.exit(1)
-
-    # --- Step 2a: TNS cross-match (identify already-reported transients) ---
-    do_tns = not args.no_tns if hasattr(args, 'no_tns') else True
-    if do_tns and args.sky_mode == 'wide':
-        # Fink already cross-matches TNS server-side (f:xm_tns_*). Reusing the
-        # payload avoids the standalone client's one-by-one rate-limited
-        # queries (~100/min, 60s penalty sleeps) for identical information.
-        def _xm(col):
-            return candidates.get(col, pd.Series('', index=candidates.index))
-        def _txt(col):
-            return _xm(col).fillna('').astype(str).str.strip().replace(
-                {'nan': '', 'None': ''})
-        candidates['tns_name'] = _xm('tns_name_xm')
-        # Rubin's type from Fink's TNS cross-match, else Fink-ZTF's d:tns
-        ttype = _txt('tns_type_xm')
-        ttype = ttype.where(ttype != '', _txt('tns_type_ztf'))
-        candidates['tns_type'] = ttype.replace('', np.nan)
-        candidates['tns_redshift'] = pd.to_numeric(
-            candidates.get('z_tns', pd.Series(dtype=float, index=candidates.index)),
-            errors='coerce')
-        candidates['tns_match'] = (_txt('tns_name_xm') != '') | (ttype != '')
-        logger.info("TNS via Fink payload: %d/%d already reported, "
-                    "%d spectroscopically classified",
-                    int(candidates['tns_match'].sum()), len(candidates),
-                    int(candidates['tns_type'].notna().sum()))
-        do_tns = False
-    if do_tns and HAS_TNS:
-        logger.info("TNS cross-match: checking %d candidates...", len(candidates))
+        # Emit broker-liveness sidecar early so it survives even an early exit.
         try:
-            tns_client = TNSClient()
-            tns_ok, tns_msg = tns_client.verify_connection()
-            if tns_ok:
-                candidates = tns_client.cross_match_candidates(candidates, radius_arcsec=5.0)
-                n_tns_match = candidates['tns_match'].sum() if 'tns_match' in candidates.columns else 0
-                n_classified = (candidates['tns_type'].notna()).sum() if 'tns_type' in candidates.columns else 0
-                logger.info("TNS: %d/%d already reported, %d spectroscopically classified",
-                           n_tns_match, len(candidates), n_classified)
-            else:
-                logger.warning("TNS cross-match: SKIPPED - %s", tns_msg)
+            write_broker_status(broker_status, night_dir)
         except Exception as e:
-            logger.warning("TNS cross-match failed: %s", e)
-    elif do_tns:
-        logger.info("TNS cross-match: SKIPPED (tns_client not available)")
+            logger.warning("Could not write broker_status.json: %s", e)
+        log_broker_status(broker_status)
+
+        if len(candidates) == 0:
+            logger.error("No candidates found")
+            _finish_funnel()
+            sys.exit(1)
+
+        # --- Step 2a: TNS cross-match (identify already-reported transients) ---
+        do_tns = not args.no_tns if hasattr(args, 'no_tns') else True
+        if do_tns and args.sky_mode == 'wide':
+            # Fink already cross-matches TNS server-side (f:xm_tns_*). Reusing the
+            # payload avoids the standalone client's one-by-one rate-limited
+            # queries (~100/min, 60s penalty sleeps) for identical information.
+            def _xm(col):
+                return candidates.get(col, pd.Series('', index=candidates.index))
+            def _txt(col):
+                return _xm(col).fillna('').astype(str).str.strip().replace(
+                    {'nan': '', 'None': ''})
+            candidates['tns_name'] = _xm('tns_name_xm')
+            # Rubin's type from Fink's TNS cross-match, else Fink-ZTF's d:tns
+            ttype = _txt('tns_type_xm')
+            ttype = ttype.where(ttype != '', _txt('tns_type_ztf'))
+            candidates['tns_type'] = ttype.replace('', np.nan)
+            candidates['tns_redshift'] = pd.to_numeric(
+                candidates.get('z_tns', pd.Series(dtype=float, index=candidates.index)),
+                errors='coerce')
+            candidates['tns_match'] = (_txt('tns_name_xm') != '') | (ttype != '')
+            logger.info("TNS via Fink payload: %d/%d already reported, "
+                        "%d spectroscopically classified",
+                        int(candidates['tns_match'].sum()), len(candidates),
+                        int(candidates['tns_type'].notna().sum()))
+            do_tns = False
+        if do_tns and HAS_TNS:
+            logger.info("TNS cross-match: checking %d candidates...", len(candidates))
+            try:
+                tns_client = TNSClient()
+                tns_ok, tns_msg = tns_client.verify_connection()
+                if tns_ok:
+                    candidates = tns_client.cross_match_candidates(candidates, radius_arcsec=5.0)
+                    n_tns_match = candidates['tns_match'].sum() if 'tns_match' in candidates.columns else 0
+                    n_classified = (candidates['tns_type'].notna()).sum() if 'tns_type' in candidates.columns else 0
+                    logger.info("TNS: %d/%d already reported, %d spectroscopically classified",
+                               n_tns_match, len(candidates), n_classified)
+                else:
+                    logger.warning("TNS cross-match: SKIPPED - %s", tns_msg)
+            except Exception as e:
+                logger.warning("TNS cross-match failed: %s", e)
+        elif do_tns:
+            logger.info("TNS cross-match: SKIPPED (tns_client not available)")
+
+    else:
+        candidates = snapshot['candidates']
+        broker_status = snapshot.get('broker_status', {})
+        fink, fink_available = None, False
+        funnel.register(candidates)
 
     # --- Step 3: Fetch light curves and fit peaks ---
     # ZTF: per-candidate ALeRCE queries; ATLAS: batch for bright candidates only
@@ -4106,6 +4185,7 @@ def main():
             if np.isfinite(ebv):
                 ebv_lookup[did] = float(ebv)
 
+    photometry_used = {}
     fit_results = fetch_and_fit(fink if fink_available else None,
                                 candidates, mjd_now,
                                 fetch_ztf=do_ztf and HAS_ALERCE,
@@ -4116,6 +4196,8 @@ def main():
                                 prefilter_min_sources=args.prefilter_min_sources,
                                 use_salt=do_salt,
                                 redshifts=z_info_for_salt,
+                                photometry=(snapshot or {}).get('photometry'),
+                                photometry_out=photometry_used,
                                 max_rise_time=args.max_rise_time,
                                 max_phase_days=args.max_phase,
                                 max_baseline_days=args.max_baseline,
@@ -4126,6 +4208,10 @@ def main():
         _finish_funnel()
         sys.exit(1)
     logger.info("Successful fits: %d / %d", len(fit_results), len(candidates))
+    if snapshot is None:
+        save_snapshot(night_dir, candidates=candidates,
+                      broker_status=broker_status, photometry=photometry_used,
+                      mjd_now=mjd_now, argv=sys.argv[1:])
 
     # Objects whose redshift was left to SALT carry the fitted z from here on
     # (V(z) in the score reads it). Not used for an absolute magnitude: with

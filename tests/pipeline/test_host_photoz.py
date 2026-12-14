@@ -48,7 +48,8 @@ def test_failures_are_not_cached_but_answers_are(tmp_path, monkeypatch):
     def fake_lookup(ra, dec):
         if not state["up"]:
             raise hp.LookupFailed("down")
-        return {"status": "host", "z_phot": 0.2, "z_phot_err": 0.05}
+        return {"status": "host", "z_phot": 0.2, "z_phot_err": 0.05,
+                "host_props": {"mag_r": 20.0}}
 
     monkeypatch.setattr(hp, "lookup", fake_lookup)
     (r,) = hp.lookup_many([(RA, DEC)], cache_path=cache, workers=1)
@@ -68,3 +69,27 @@ def test_empty_box_is_no_coverage_not_hostless(monkeypatch):
     assert hp.lookup(RA, DEC)["status"] == "no_coverage"
     monkeypatch.setattr(hp, "_ls_sources", lambda ra, dec, half: [_src(25, 0, r=1.0)])
     assert hp.lookup(RA, DEC)["status"] == "hostless"
+
+
+def test_cached_host_without_props_is_refetched(tmp_path, monkeypatch):
+    """Entries cached before host_props existed are looked up again (the
+    faint-host photo-z rule needs the host magnitude); others are reused."""
+    import json
+    from core import host_photoz as hp
+    cache = tmp_path / "c.json"
+    old = {"status": "host", "z_phot": 0.3, "z_phot_err": 0.05}
+    hostless = {"status": "hostless", "z_phot": float("nan"),
+                "z_phot_err": float("nan")}
+    cache.write_text(json.dumps({hp._key(10.0, -5.0): old,
+                                 hp._key(11.0, -5.0): hostless}))
+    asked = []
+
+    def fake_lookup(ra, dec):
+        asked.append(ra)
+        return {**old, "host_props": {"mag_r": 21.4}}
+
+    monkeypatch.setattr(hp, "lookup", fake_lookup)
+    out = hp.lookup_many([(10.0, -5.0), (11.0, -5.0)], cache_path=str(cache))
+    assert asked == [10.0]
+    assert out[0]["host_props"]["mag_r"] == 21.4
+    assert out[1]["status"] == "hostless"

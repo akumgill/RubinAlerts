@@ -635,7 +635,19 @@ WIDE_HOSTLESS_MAX_MAG = 20.5 # keep no-redshift objects only if clearly bright
 # 0.88 +- 0.62 and 1.78 +- 1.41; the 1-sigma tolerance passed them and V(z)
 # then scored them as z > 0.5 (2026-12-13).
 WIDE_MAX_PHOTOZ_ERR = 0.3
-WIDE_FIT_CAP = 150           # max objects sent to per-object photometry+fit
+# DR8 photo-z is not used for hosts fainter than this (dereddened LS DR10 r).
+# On 262 TNS-confirmed SNe Ia (2026-12-13): hosts r <= 21 scatter 0.03 and 2
+# of 146 would be cut wrongly at z <= 0.4; hosts r > 21 scatter 0.26, 31 of 35
+# are off by > 0.1 (nearly all too high) and 11 would be cut wrongly.
+WIDE_HOST_PHOTOZ_MAX_MAG = 21.0
+# A transient fainter than hostless_max_mag on a host with no usable photo-z
+# (none in DR8, host too faint, or error too large) is not dropped: it goes
+# to the fit with SALT's redshift free in this box, and is kept only if the
+# fit is a trusted, Ia-like (|x1| <= 3, -0.3 <= c <= 0.5) SALT fit at
+# z <= SALT_FREE_MAX_Z (Akum, 2026-12-13). Hostless objects are still dropped.
+SALT_FREE_Z_BOUNDS = (0.02, 0.8)
+SALT_FREE_MAX_Z = 0.45
+WIDE_FIT_CAP = 300           # max objects sent to per-object photometry+fit
 WIDE_MIN_GAL_B = 10.0        # deg; |b| below this is nova/CV territory, not SNe
 
 
@@ -754,7 +766,7 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     z_phot_err = pd.to_numeric(
         df.get('z_phot_err', pd.Series(dtype=float, index=df.index)), errors='coerce')
     df['host_z_src'] = np.where(z_phot.notna(), 'fink_xm', '')
-    n_looked = n_found = 0
+    n_looked = n_found = n_faint = 0
     if host_z_lookup is not None:
         # 5a. Host photo-z of our own where Fink supplied none.
         need = z_tns.isna() & z_phot.isna()
@@ -775,6 +787,19 @@ def select_wide_candidates(df, mjd_now, days_back=30,
                 df.at[i, 'host_z_status'] = r.get('status', '')
                 df.at[i, 'host_sep_arcsec'] = r.get('host_sep_arcsec', np.nan)
                 z = r.get('z_phot', np.nan)
+                # host_props absent = magnitude unknown (photo-z used as
+                # before); present with mag_r None = not detected at S/N 3 in r
+                props = r.get('host_props')
+                host_r = props.get('mag_r') if props else None
+                df.at[i, 'host_mag_r'] = np.nan if host_r is None else host_r
+                faint_host = props is not None and (
+                    host_r is None or host_r > WIDE_HOST_PHOTOZ_MAX_MAG)
+                if (r.get('status') == 'host' and z is not None and np.isfinite(z)
+                        and faint_host):
+                    # DR8 photo-z of a faint host: not used (see constant)
+                    df.at[i, 'host_z_status'] = 'host_faint_photoz'
+                    n_faint += 1
+                    continue
                 if z is not None and np.isfinite(z):
                     z_phot.at[i] = z
                     z_phot_err.at[i] = r.get('z_phot_err', np.nan)
@@ -799,9 +824,18 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     # says 0.20, and a hard cut would have thrown that SN away. A spec-z is
     # cut as given.
     is_photo = (df['z_source'] == 'legacy_photz') & z_phot_err.notna()
+    # A host but no usable redshift: SALT fits z freely in the fit loop.
+    status_all = (df['host_z_status'].fillna('').astype(str)
+                  if 'host_z_status' in df.columns
+                  else pd.Series('', index=df.index))
+    hosted_no_z = (df['z_best'].isna() & (bmag > hostless_max_mag)
+                   & (status_all.isin(['host_no_photoz', 'host_faint_photoz'])
+                      | vague))
+    df.loc[hosted_no_z, 'z_source'] = 'salt_free'
     keep = ((df['z_best'] <= max_z)
             | (is_photo & ((z_phot - z_phot_err) <= max_z))
-            | (df['z_best'].isna() & (bmag <= hostless_max_mag)))
+            | (df['z_best'].isna() & (bmag <= hostless_max_mag))
+            | hosted_no_z)
     gone = df[~keep]
     no_z = gone['z_best'].isna()
     host_status = (gone['host_z_status'].fillna('').astype(str)
@@ -811,18 +845,18 @@ def select_wide_candidates(df, mjd_now, days_back=30,
         f'spec-z > {max_z}': gone[gone['z_source'] == 'tns_specz'],
         f'photo-z > {max_z} by > 1 sigma': gone[gone['z_source'] == 'legacy_photz'],
     }
-    z_drops[f'no z, r > {hostless_max_mag}: photo-z error > {WIDE_MAX_PHOTOZ_ERR}'] = \
-        gone[no_z & vague.reindex(gone.index, fill_value=False)]
-    no_z = no_z & ~vague.reindex(gone.index, fill_value=False)
+    # (a vague photo-z or a host without a usable one goes to SALT instead)
     for st, label in [('hostless', 'no host in LS DR10'),
                       ('star_coincident', 'on a star'),
-                      ('host_no_photoz', 'host without DR8 photo-z'),
                       ('no_coverage', 'outside LS DR10 coverage'),
                       ('', 'not looked up / lookup failed')]:
         z_drops[f'no z, r > {hostless_max_mag}: {label}'] = gone[no_z & (host_status == st)]
-    funnel.record(f'wide z <= {max_z} (or no z and r <= {hostless_max_mag})',
+    funnel.record(f'wide z <= {max_z} (or no z and r <= {hostless_max_mag}, '
+                  f'or a host and z left to SALT)',
                   df[keep], chain='rubin', drops=z_drops,
-                  note=f'host photo-z lookup: {n_looked} looked up, {n_found} given a z')
+                  note=(f'host photo-z lookup: {n_looked} looked up, {n_found} '
+                        f'given a z, {n_faint} faint-host photo-z not used; '
+                        f'{int(hosted_no_z.sum())} kept with z left to SALT'))
     df = df[keep]
     n_z = len(df)
 
@@ -1616,6 +1650,25 @@ def resolve_salt_mode(sky_mode, use_salt_flag, no_salt_flag,
     return bool(want and has_sncosmo)
 
 
+def salt_free_z_verdict(salt, fit_method, max_z=None):
+    """Whether a free-z SALT fit qualifies an object with no usable redshift.
+
+    Returns '' to keep it, else the drop reason. Keeps it only if SALT is the
+    chosen (trusted) fit, its z is inside the box and <= max_z, and x1/c are
+    Ia-like (|x1| <= 3, -0.3 <= c <= 0.5)."""
+    max_z = SALT_FREE_MAX_Z if max_z is None else max_z
+    if fit_method != 'salt' or not salt or salt.get('status') != 'ok':
+        return 'z left to SALT: no trusted SALT fit'
+    z = salt.get('z', np.nan)
+    if salt.get('z_railed') or z is None or not np.isfinite(z) or z > max_z:
+        return f'z left to SALT: z > {max_z} or at the box edge'
+    x1, c = salt.get('x1', np.nan), salt.get('c', np.nan)
+    if not (np.isfinite(x1) and abs(x1) <= 3.0
+            and np.isfinite(c) and -0.3 <= c <= 0.5):
+        return 'z left to SALT: x1/c not Ia-like'
+    return ''
+
+
 def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True,
                   min_snr_points=5, min_bands=2, min_fit_bands=2,
                   prefilter_min_sources=0, use_salt=False, redshifts=None,
@@ -2047,9 +2100,11 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
 
         # --- SALT2 template fit (tier 1 always; tier 2 up to the cap) ---
         salt_result = None
+        z_free = (z_info.get(did) or {}).get('source') == 'salt_free'
         if use_salt and HAS_SNCOSMO:
             is_rescue = (generic_method == 'none')
-            if is_rescue and n_salt_rescues >= salt_rescue_cap:
+            # an object whose redshift is left to SALT always gets its fit
+            if is_rescue and n_salt_rescues >= salt_rescue_cap and not z_free:
                 if n_rescue_skipped == 0:
                     logger.warning("  SALT rescue cap (%d) reached: later "
                                    "objects failing the Villar/parabola gate "
@@ -2079,6 +2134,14 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
         best, fit_method = choose_best_fit(vil, par, salt_result,
                                            min_fit_bands, mjd_min, mjd_max)
         salt_rescued = (fit_method == 'salt' and generic_method == 'none')
+        if z_free:
+            why = salt_free_z_verdict(salt_result, fit_method)
+            if why:
+                logger.info("  %s — skipping", why)
+                _skip(why)
+                continue
+            logger.info("  z from SALT: %.3f (no usable host redshift)",
+                        salt_result['z'])
         if best is None:
             vil_best = vil.get('best')
             par_bands_ok = sum(1 for info in par.get('per_band', {}).values()
@@ -2326,7 +2389,8 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
         if (salt_ok and np.isfinite(salt_peak_mag_B) and np.isfinite(distmod)
                 and cand_z_source in ('tns_specz', 'legacy_photz')):
             absolute_mag = salt_peak_mag_B - distmod
-        elif np.isfinite(peak_mag) and np.isfinite(distmod):
+        elif (np.isfinite(peak_mag) and np.isfinite(distmod)
+              and cand_z_source != 'salt_free'):
             absolute_mag = peak_mag - distmod
 
         # Merit score with all factors. Moon penalty is NOT applied here — it
@@ -4029,6 +4093,9 @@ def main():
             # DDF mode: z came from a NED host association (spec-z) — fix it.
             src = 'tns_specz'
         z_info_for_salt[did] = {'z': float(zv), 'source': src}
+    for did, src in zsrc_lookup.items():
+        if src == 'salt_free':
+            z_info_for_salt[did] = {'z': np.nan, 'source': 'salt_free'}
 
     # E(B-V) lookup for the SALT MW-dust component
     ebv_lookup = {}
@@ -4059,6 +4126,28 @@ def main():
         _finish_funnel()
         sys.exit(1)
     logger.info("Successful fits: %d / %d", len(fit_results), len(candidates))
+
+    # Objects whose redshift was left to SALT carry the fitted z from here on
+    # (V(z) in the score reads it). Not used for an absolute magnitude: with
+    # z free, M_B is the template's by construction.
+    n_salt_z = 0
+    for did, fit in fit_results.items():
+        if zsrc_lookup.get(did) != 'salt_free':
+            continue
+        sz = (fit.get('salt') or {}).get('z', np.nan)
+        if sz is not None and np.isfinite(sz) and sz > 0:
+            from astropy.cosmology import FlatLambdaCDM
+            redshifts[did] = {
+                'redshift': float(sz),
+                'distmod': float(FlatLambdaCDM(H0=70.0, Om0=0.3)
+                                 .distmod(float(sz)).value),
+                'ned_name': 'payload:salt_free',
+                'separation_arcsec': np.nan,
+            }
+            n_salt_z += 1
+    if n_salt_z:
+        logger.info("Redshift from the SALT fit: %d objects with no usable "
+                    "host redshift", n_salt_z)
 
     # --- Step 4: Host galaxy morphology classification + nuclear offset ---
     # Legacy Survey DR10 Tractor host (the association the host photo-z lookup

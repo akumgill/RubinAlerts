@@ -614,8 +614,11 @@ def salt_z_policy(z_best, z_source):
     - 'legacy_photz' → free z within ±2σ of the photo-z, where
                        σ = max(0.03, 0.05·(1+z)) (Legacy DR8 photo-z scatter),
                        floored at z = 0.005.
+    - 'salt_free'    → free z in [0.02, 0.8]: a faint transient on a host
+                       with no usable photo-z; the fit loop keeps it only if
+                       this z comes out <= 0.45 (run_tonight.SALT_FREE_MAX_Z).
     - 'none'/missing → free z in a bright-target box [0.005, 0.15]
-                       (wide-mode selection is r ≤ 21.5 anyway).
+                       (no-z objects reach the fit only if r <= 20.5).
 
     Returns
     -------
@@ -626,6 +629,8 @@ def salt_z_policy(z_best, z_source):
 
     if src == 'tns_specz' and z_ok:
         return float(z_best), None
+    if src == 'salt_free':
+        return None, [0.02, 0.8]
     if src == 'legacy_photz' and z_ok:
         zb = float(z_best)
         sig = max(0.03, 0.05 * (1.0 + zb))

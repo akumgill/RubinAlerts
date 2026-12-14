@@ -1197,8 +1197,8 @@ def test_milliquas_quasar_is_screened_but_xray_only_is_not():
 
 def test_vague_photoz_counts_as_no_redshift():
     """A photo-z with a 1-sigma error above WIDE_MAX_PHOTOZ_ERR is no
-    redshift: a faint object carrying one is dropped, a bright one is kept
-    as z-unknown."""
+    redshift: a bright object is kept as z-unknown, a faint one goes to the
+    fit with its z left to SALT."""
     import run_tonight as rt
     df = pd.DataFrame({
         'diaObjectId': ['faint', 'bright', 'good'], 'broker': ['Fink'] * 3,
@@ -1208,6 +1208,85 @@ def test_vague_photoz_counts_as_no_redshift():
         'z_phot': [1.78, 1.78, 0.35], 'z_phot_err': [1.41, 1.41, 0.05],
     })
     out = rt.select_wide_candidates(df, 61389.0, days_back=30)
-    assert set(out['diaObjectId']) == {'bright', 'good'}
-    assert np.isnan(out.set_index('diaObjectId').loc['bright', 'z_best'])
-    assert out.set_index('diaObjectId').loc['good', 'z_best'] == 0.35
+    by = out.set_index('diaObjectId')
+    assert set(by.index) == {'faint', 'bright', 'good'}
+    assert np.isnan(by.loc['bright', 'z_best'])
+    assert by.loc['bright', 'z_source'] == 'none'
+    # faint, on a host with no usable z: kept, its z left to the SALT fit
+    assert np.isnan(by.loc['faint', 'z_best'])
+    assert by.loc['faint', 'z_source'] == 'salt_free'
+    assert by.loc['good', 'z_best'] == 0.35
+
+
+class TestNoUsableHostRedshift:
+    """2026-12-13: DR8 photo-z of hosts fainter than r = 21 is not used, and a
+    faint transient on a host with no usable z goes to the fit with z free
+    instead of being dropped. Hostless faint objects are still dropped."""
+
+    @staticmethod
+    def _host(z, err, mag_r, status='host'):
+        return {'status': status, 'z_phot': z, 'z_phot_err': err,
+                'host_sep_arcsec': 0.8,
+                'host_props': {'type': 'REX', 'mag_r': mag_r}}
+
+    def test_faint_host_photoz_not_used(self):
+        import run_tonight as rt
+        df = make_payload(3, z_phot=[np.nan] * 3, ra=[150.0, 150.1, 150.2],
+                          brightest_mag=[19.8, 21.8, 21.8])
+        res = [self._host(0.8, 0.2, 22.4),     # bright SN, faint host
+               self._host(0.8, 0.2, 22.4),     # faint SN, faint host
+               self._host(0.30, 0.04, 20.1)]   # faint SN, bright host
+
+        out = select_wide_candidates(df, MJD_NOW, host_z_lookup=lambda p: res)
+        by = out.set_index('diaObjectId')
+        # the faint host's 0.8 would have cut both; now neither is cut on it
+        assert by.loc['obj0', 'z_source'] == 'none'
+        assert by.loc['obj0', 'host_z_status'] == 'host_faint_photoz'
+        assert by.loc['obj1', 'z_source'] == 'salt_free'
+        assert by.loc['obj2', 'z_source'] == 'legacy_photz'
+        assert by.loc['obj2', 'z_best'] == pytest.approx(0.30)
+        assert rt.WIDE_HOST_PHOTOZ_MAX_MAG == 21.0
+
+    def test_host_undetected_in_r_counts_as_faint(self):
+        df = make_payload(1, z_phot=[np.nan], brightest_mag=[21.5])
+        out = select_wide_candidates(
+            df, MJD_NOW, host_z_lookup=lambda p: [self._host(0.9, 0.2, None)])
+        assert out['z_source'].iloc[0] == 'salt_free'
+
+    def test_host_without_photoz_goes_to_salt_hostless_does_not(self):
+        df = make_payload(3, z_phot=[np.nan] * 3, ra=[150.0, 150.1, 150.2],
+                          brightest_mag=[21.5] * 3)
+        res = [self._host(np.nan, np.nan, 21.9, status='host_no_photoz'),
+               {'status': 'hostless', 'z_phot': np.nan, 'z_phot_err': np.nan},
+               {'status': 'star_coincident', 'z_phot': np.nan,
+                'z_phot_err': np.nan}]
+        out = select_wide_candidates(df, MJD_NOW, host_z_lookup=lambda p: res)
+        assert list(out['diaObjectId']) == ['obj0']
+        assert out['z_source'].iloc[0] == 'salt_free'
+
+
+class TestSaltFreeVerdict:
+    @staticmethod
+    def _salt(**kw):
+        s = {'status': 'ok', 'z': 0.32, 'z_railed': False, 'x1': 0.5, 'c': 0.05}
+        s.update(kw)
+        return s
+
+    def test_keeps_ia_like_fit_at_low_z(self):
+        import run_tonight as rt
+        assert rt.salt_free_z_verdict(self._salt(), 'salt') == ''
+
+    def test_drops_untrusted_high_z_railed_or_odd_colour(self):
+        import run_tonight as rt
+        v = rt.salt_free_z_verdict
+        assert 'no trusted' in v(self._salt(), 'villar')
+        assert 'no trusted' in v(None, 'salt')
+        assert 'z >' in v(self._salt(z=0.52), 'salt')
+        assert 'z >' in v(self._salt(z_railed=True), 'salt')
+        assert 'x1/c' in v(self._salt(x1=-3.6), 'salt')
+        assert 'x1/c' in v(self._salt(c=0.7), 'salt')
+
+    def test_salt_z_policy_box(self):
+        from core.peak_fitting import salt_z_policy
+        assert salt_z_policy(np.nan, 'salt_free') == (None, [0.02, 0.8])
+        assert salt_z_policy(np.nan, 'none') == (None, [0.005, 0.15])

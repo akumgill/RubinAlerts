@@ -282,6 +282,15 @@ def _save_cache(path: str, cache: dict) -> None:
     os.replace(tmp, path)
 
 
+def _stale(entry) -> bool:
+    """A cache entry to (re)fetch: missing, or a host result saved before
+    host_props (the host's magnitudes) were stored with it, 2026-12-13."""
+    if entry is None:
+        return True
+    return (entry.get("status") in ("host", "host_no_photoz", "star_coincident")
+            and "host_props" not in entry)
+
+
 def lookup_many(positions: list[tuple[float, float]],
                 cache_path: str = DEFAULT_CACHE, workers: int = 8) -> list[dict]:
     """Look up many (ra, dec); returns one result dict per position, in order.
@@ -290,7 +299,7 @@ def lookup_many(positions: list[tuple[float, float]],
     left out of the cache so the next run retries it."""
     cache = _load_cache(cache_path) if cache_path else {}
     todo = [(i, ra, dec) for i, (ra, dec) in enumerate(positions)
-            if _key(ra, dec) not in cache]
+            if _stale(cache.get(_key(ra, dec)))]
     results: dict[int, dict] = {}
 
     def _one(item):

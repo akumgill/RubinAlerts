@@ -89,6 +89,11 @@ HOST_MORPHOLOGY_WEIGHTS = {
     'uncertain': 0.8,    # Intermediate — could be either type
     'spiral': 0.6,       # Lower confidence — need spectrum to distinguish
     'unknown': 0.7,      # No host info — use neutral weight
+    # LS DR10 labels (host_galaxy/ls_morphology.py), scored like 'unknown'
+    # until the collaboration decides otherwise
+    'hostless': 0.7,     # no host within 4 half-light radii
+    'unresolved': 0.7,   # point source under the transient
+    'star': 0.7,         # point source with a Gaia parallax
 }
 
 # Reference exposure times for SN classification at Magellan (minutes)
@@ -377,7 +382,8 @@ EXOTIC_PROFILE = RankingProfile(
     tau=20.0,
     dt_pref=0.0,
     ia_evidence_mode='avoid',
-    host_weights={'elliptical': 0.6, 'spiral': 1.0, 'unknown': 0.8},
+    host_weights={'elliptical': 0.6, 'spiral': 1.0, 'unknown': 0.8,
+                  'hostless': 0.8, 'unresolved': 0.8, 'star': 0.8},
     use_absmag=False,
     use_salt=False,
     mag_plateau_faint=22.0,

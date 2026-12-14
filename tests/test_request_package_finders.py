@@ -45,3 +45,39 @@ def test_flat_legacy_cutout_falls_back_to_dss2(monkeypatch):
                         flat if "legacysurvey" in url else stars)
     img, source = fd.fetch_cutout(149.2375, -38.6917)
     assert source == "DSS2" and img is not None
+
+
+def test_package_writes_the_run_sheet_from_the_same_plan(tmp_path):
+    """One build, one plan: the run sheet lands in the package folder and
+    lists the request's visits in the same order."""
+    import json
+    import re
+    plan = {"tz_offset": "UTC-3", "twilight_start": "01:12", "twilight_end": "08:03",
+            "timeline": [
+                {"target": "SN 2026alag", "utc": "01:12-01:31", "tier": "P2",
+                 "ra": 33.4953, "dec": -16.5691, "mag": 18.8, "n_exp": 3,
+                 "exp_sec": 200, "exp_min": 10.0, "latest_start": "04:36"},
+                {"target": "AT 2026ajis", "utc": "05:51-06:21", "tier": "P2",
+                 "ra": 53.5272, "dec": -28.0146, "mag": 23.0, "n_exp": 3,
+                 "exp_sec": 410, "exp_min": 20.5, "latest_start": "06:30"}],
+            "overflow": [],
+            "standards": [
+                {"name": "CD-34d241", "role": "start", "vmag": 11.23, "utc": None}]}
+    pj = tmp_path / "plan.json"
+    pj.write_text(json.dumps(plan))
+    notes = tmp_path / "notes.yaml"
+    notes.write_text('"AT 2026ajis": host 1.7 arcsec away\n')
+    rc = _mod().main(["--date", "2026-12-15", "--plan-json", str(pj),
+                      "--meta", os.path.join(_REPO, "ref", "request_package_stubbs.yaml"),
+                      "--notes", str(notes), "--out-dir", str(tmp_path),
+                      "--no-finders", "--no-compile"])
+    assert rc == 0
+    pkg = tmp_path / "Stubbs_Magellan_1215_2026"
+    sheet = (pkg / "RunSheet_20261215.md").read_text()
+    names = re.findall(r"^\| \d+ \|(?:[^|]*\|){3} \*\*([^*]+)\*\*", sheet, re.M)
+    gui = [l.split(",")[0] for l in
+           (pkg / "ObsPlan" / "Stubbs_Magellan_1215_llamas.csv").read_text().splitlines()[1:]]
+    assert names == gui == ["CD-34d241", "SN2026alag", "AT2026ajis"]
+    assert "host 1.7 arcsec away" in sheet
+    # the re-plan line on the sheet points at the shared site
+    assert "magnets-collab.onrender.com" in sheet

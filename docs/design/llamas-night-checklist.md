@@ -190,6 +190,21 @@ python scripts/run_sheet.py --date 2026-12-15 \
     --out-dir nights/dec15_cuts_stage/prod_check
 ```
 
+The package build writes the same run sheet into the package folder, from
+the plan it builds the catalogue from, so the sheet, the GUI catalogue and
+the finders always match. Pass the notes so the Note column is filled:
+
+```bash
+python scripts/make_request_package.py --date 2026-12-15 \
+    --api https://magnets-collab.onrender.com \
+    --notes nights/dec15_cuts_stage/notes.yaml \
+    --out-dir nights/dec15_package_cuts
+```
+
+The request PDF in that folder (LLAMAS_<date>_Stubbs.pdf) is for our own
+records: we observe the night ourselves, so nobody at LCO works from it.
+On the night, work from the run sheet.
+
 Still more than ~10 min behind after using that reserve, or a target lost:
 re-plan the rest of the night. Names as the GUI shows them are fine; a
 bare WDFS name means its earliest leg not yet done.

@@ -13,6 +13,9 @@ This assembles that folder from a night's plan:
                                                  only; copy to llamas1)
         ObsPlan/<PI>_Magellan_<MMDD>_timeline    the observer's night table
         Finders/<name>.png                       one chart per catalogue target
+        RunSheet_<YYYYMMDD>.md / .pdf            the driver's run sheet
+                                                 (scripts/run_sheet.py), made
+                                                 from the same plan
 
 Finder charts come from orchestrator.finders (Legacy Survey DR10 cutout, DSS2
 fallback, LLAMAS 34.5" box drawn on). Any target without one is listed in
@@ -52,15 +55,21 @@ sys.path.insert(0, _REPO)
 logger = logging.getLogger(__name__)
 
 
+def _script(name: str):
+    """Another script in scripts/ as a module (scripts/ is not a package)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(_REPO, "scripts", name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def find_key() -> tuple[str, str]:
     """(key, where it came from), as scripts/restage_prod.py finds it: the
     environment, then the credentials file. Raises its KeyNotFound, whose
     message names files and programs, never keys."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "restage_prod", os.path.join(_REPO, "scripts", "restage_prod.py"))
-    rp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rp)
+    rp = _script("restage_prod")
     try:
         return rp.find_key()
     except rp.KeyNotFound as e:
@@ -303,9 +312,11 @@ def main(argv=None) -> int:
                     "$MAGNETS_API_KEY, else $STUBBS_KEY, else the Stubbs entry "
                     "in ~/.magnets_credentials, which keeps it off the command line")
     ap.add_argument("--plan-json", help="saved preview response (offline)")
+    ap.add_argument("--notes", help="YAML {queue name: note} for the run "
+                    "sheet's Note column, e.g. nights/dec15_cuts_stage/notes.yaml")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-compile", action="store_true",
-                    help="write the .tex but do not run pdflatex")
+                    help="write the .tex files but do not run pdflatex")
     ap.add_argument("--no-finders", action="store_true",
                     help="skip finder charts (they need network: Legacy "
                          "Survey cutouts, DSS2 fallback)")
@@ -335,6 +346,10 @@ def main(argv=None) -> int:
     else:
         logger.error("give --plan-json, or --api and --key")
         return 2
+    # the run sheet is made from this same answer, untouched, so it and the
+    # request show the same night
+    import copy
+    sheet_plan = copy.deepcopy(plan)
     for w in plan.get("warnings", []):
         logger.warning("PLAN: %s", w)
     if not plan.get("timeline"):
@@ -416,9 +431,20 @@ def main(argv=None) -> int:
         f.write(tex)
     logger.info("wrote %s", tex_path)
 
+    notes = {}
+    if args.notes:
+        notes = {str(k): str(v) for k, v in
+                 (yaml.safe_load(open(args.notes)) or {}).items()}
+    else:
+        logger.warning("run sheet without per-target notes: pass --notes "
+                       "<stage dir>/notes.yaml to fill its Note column")
+    sheet_rc, _ = _script("run_sheet").write_run_sheet(
+        sheet_plan, args.date, args.api, pkg, notes=notes,
+        pdf=not args.no_compile)
+
     if args.no_compile:
         print(pkg)
-        return 0
+        return sheet_rc
     if not shutil.which("pdflatex"):
         logger.error("pdflatex not on PATH — .tex written, compile it yourself")
         return 1
@@ -437,7 +463,7 @@ def main(argv=None) -> int:
             pass
     logger.info("wrote %s", os.path.join(pkg, base + ".pdf"))
     print(pkg)
-    return 0
+    return sheet_rc
 
 
 if __name__ == "__main__":

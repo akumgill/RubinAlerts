@@ -403,6 +403,50 @@ def render_tex(plan, visits, backups, date, api, extra_notes) -> str:
     return "\n".join(L) + "\n"
 
 
+def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None,
+                    extra=(), pdf: bool = True) -> tuple:
+    """Write RunSheet_<YYYYMMDD>[_from<HHMM>].md into out_dir, and its PDF unless
+    pdf is False or pdflatex is missing. Returns (exit code, the Markdown).
+    make_request_package calls this with the plan it builds the request from,
+    so the package's run sheet and request PDF always show the same night."""
+    visits, backups = build_rows(plan, notes or {})
+    # the re-plan line printed on the sheet is for the night: the shared site,
+    # even when the sheet was made from a local copy
+    api = (api if api and "localhost" not in api
+           and "127.0.0.1" not in api else PROD_API)
+    md = render_markdown(plan, visits, backups, date, api, list(extra))
+    stem = "RunSheet_" + date.replace("-", "")
+    if plan.get("replanned_from"):
+        stem += "_from" + plan["replanned_from"].replace(":", "")
+    out = os.path.expanduser(out_dir)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, stem + ".md"), "w") as f:
+        f.write(md)
+    if not pdf:
+        return 0, md
+    if not shutil.which("pdflatex"):
+        logger.warning("pdflatex not on PATH: Markdown only")
+        return 0, md
+    tex = os.path.join(out, stem + ".tex")
+    with open(tex, "w") as f:
+        f.write(render_tex(plan, visits, backups, date, api, list(extra)))
+    for _ in range(2):      # longtable settles column widths on the 2nd pass
+        proc = subprocess.run(["pdflatex", "-interaction=nonstopmode",
+                               "-halt-on-error", "-output-directory", out, tex],
+                              capture_output=True, text=True)
+    if proc.returncode != 0:
+        logger.error("pdflatex failed:\n%s",
+                     "\n".join(proc.stdout.strip().split("\n")[-20:]))
+        return 1, md
+    for ext in (".aux", ".log", ".out", ".tex"):
+        try:
+            os.remove(os.path.join(out, stem + ext))
+        except OSError:
+            pass
+    logger.info("wrote %s", os.path.join(out, stem + ".pdf"))
+    return 0, md
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--date", required=True, help="night (local date) YYYY-MM-DD")
@@ -459,44 +503,10 @@ def main(argv=None) -> int:
         logger.error("give --api and --key, or --plan-json")
         return 2
 
-    visits, backups = build_rows(plan, notes)
-    # the re-plan line printed on the sheet is for the night: the shared site,
-    # even when the sheet was made from a local copy
-    api = (args.api if args.api and "localhost" not in args.api
-           and "127.0.0.1" not in args.api else PROD_API)
-    md = render_markdown(plan, visits, backups, args.date, api, extra)
-    stem = "RunSheet_" + args.date.replace("-", "")
-    if plan.get("replanned_from"):
-        stem += "_from" + plan["replanned_from"].replace(":", "")
-    out = os.path.expanduser(args.out_dir)
-    os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, stem + ".md"), "w") as f:
-        f.write(md)
+    rc, md = write_run_sheet(plan, args.date, args.api, args.out_dir,
+                             notes=notes, extra=extra, pdf=not args.no_pdf)
     print(md)
-    if args.no_pdf:
-        return 0
-    if not shutil.which("pdflatex"):
-        logger.warning("pdflatex not on PATH: Markdown only")
-        return 0
-    tex = os.path.join(out, stem + ".tex")
-    with open(tex, "w") as f:
-        f.write(render_tex(plan, visits, backups, args.date, api, extra))
-    for _ in range(2):      # longtable settles column widths on the 2nd pass
-        proc = subprocess.run(["pdflatex", "-interaction=nonstopmode",
-                               "-halt-on-error", "-output-directory", out, tex],
-                              capture_output=True, text=True)
-    if proc.returncode != 0:
-        logger.error("pdflatex failed:\n%s",
-                     "\n".join(proc.stdout.strip().split("\n")[-20:]))
-        return 1
-    for ext in (".aux", ".log", ".out", ".tex"):
-        try:
-            os.remove(os.path.join(out, stem + ext))
-        except OSError:
-            pass
-    logger.info("wrote %s", os.path.join(out, stem + ".pdf"))
-    return 0
-
+    return rc
 
 if __name__ == "__main__":
     raise SystemExit(main())

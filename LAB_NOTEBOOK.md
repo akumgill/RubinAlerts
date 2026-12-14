@@ -728,6 +728,13 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     finds the key like restage_prod (`find_key`: $MAGNETS_API_KEY, else
     $STUBBS_KEY, else the Stubbs entry in ~/.magnets_credentials) and logs
     only where it came from. Two tests in test_restage_prod; 619 passed.
+  - The package folder held a run sheet from 03:16, older than the request
+    PDF (backup order differed). make_request_package now writes the run
+    sheet itself (`run_sheet.write_run_sheet`, split out of run_sheet.main)
+    from a copy of the same plan answer, with `--notes` for the Note column.
+    Akum: the request PDF is housekeeping only (Chris confirmed we observe
+    ourselves, so nobody at LCO works from it); the run sheet is the night's
+    document. Test in test_request_package_finders; 620 passed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

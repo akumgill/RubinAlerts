@@ -252,6 +252,21 @@ def main(argv=None) -> int:
                              "to compare with"))
     if s.get("compare_to"):
         print(compare(_read(s["compare_to"]), new, s["compare_to"]))
+    return check_after(h, health(args.api), new)
+
+
+def check_after(before: dict, after: dict, sheet: str) -> int:
+    """1 (with the reason printed) if the site restarted during the run, which
+    loses what was staged before the restart, or the plan came back empty."""
+    if after.get("ok") and after.get("started") != before.get("started"):
+        print(f"restage: PROBLEM the site restarted during this run (started "
+              f"{after.get('started')}), so what was staged before the restart "
+              "is gone. Run it again.", file=sys.stderr)
+        return 1
+    if " 0 visits," in sheet:
+        print("restage: PROBLEM the plan has 0 visits. Is the queue empty?",
+              file=sys.stderr)
+        return 1
     return 0
 
 

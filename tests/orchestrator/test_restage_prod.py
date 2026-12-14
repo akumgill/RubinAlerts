@@ -109,3 +109,15 @@ def test_scripts_take_the_key_from_the_environment(monkeypatch, tmp_path):
         rs.main(["--date", "2026-12-15", "--api", "http://x",
                  "--out-dir", str(tmp_path), "--no-pdf"])
     assert e.value.args == (True,)
+
+
+def test_check_after_catches_a_restart_and_an_empty_plan(capsys):
+    ok = {"ok": True, "started": "t0"}
+    sheet = "Twilight 01:12-08:03 UT. 19 visits, 6.3 h."
+    assert rp.check_after(ok, ok, sheet) == 0
+    assert rp.check_after(ok, {"ok": True, "started": "t1"}, sheet) == 1
+    assert "restarted" in capsys.readouterr().err
+    assert rp.check_after(ok, ok, "Twilight 01:12-08:03 UT. 0 visits, 0.0 h.") == 1
+    assert "0 visits" in capsys.readouterr().err
+    # a site that does not answer afterwards is not called a restart
+    assert rp.check_after(ok, {"ok": False, "error": "timeout"}, sheet) == 0

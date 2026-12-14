@@ -602,6 +602,19 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   tests/orchestrator/test_restage_prod.py (10). Unattended (launchd after
   the 09:30 selection) was discussed and not set up: it needs Full Disk
   Access and would restage the observing queue without anyone choosing.
+- **Why db_on_disk stayed false: prod is not the Docker image.** Akum's
+  Render page (Dec 14, ~16:00 UT) shows service MAGNETS-collab as a native
+  **Python 3** runtime on Starter, disk 1 GB at /app/data. So the Dockerfile
+  and render.yaml are not what prod runs: the app runs from Render's repo
+  checkout (/opt/render/project/src), and the default DB_PATH ./data/queue.db
+  resolved there, beside the disk, not on it. Fix: DB_PATH=/app/data/queue.db
+  in the Environment tab. (The b3f826a 500 still came from core/__init__'s
+  eager imports; tests/orchestrator/test_container_imports.py models the
+  Dockerfile layout, which is stricter than the real checkout.) Akum's
+  restage at ~15:54 straddled the SEED_DEMO redeploy: queue went to the old
+  instance, run sheet came from the new empty one (0 visits).
+  restage_prod.py now fails with a reason when the site restarted during the
+  run or the plan has 0 visits.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

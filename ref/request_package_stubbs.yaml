@@ -7,9 +7,9 @@
 # list and the timeline come from the scheduler.
 #
 # Modelled on the reference package Yize circulated for 2026-10-03
-# (LDSS_20261003_Dong.pdf). Instrument-setup lines marked PROVISIONAL are the
-# LLAMAS equivalents of LDSS3 settings we have not confirmed — ask Rob Simcoe
-# or the service observer before the first real submission.
+# (LDSS_20261003_Dong.pdf). Instrument setup and calibrations follow the
+# LLAMAS user's manual ("Operating LLAMAS" v1.1.0, G. Furesz, 2026-03-08),
+# read 2026-12-13; the earlier lines were LDSS3 habits.
 
 pi: Stubbs
 instrument: LLAMAS
@@ -43,9 +43,13 @@ strategy: >-
 
 strategy_subsections:
   Spectroscopy: >-
-    PROVISIONAL pending confirmation with the instrument team: standard LLAMAS
-    IFU configuration, 1x1 binning, fast readout. Please take acquisition
-    images in r unless the timeline says otherwise. If the signal-to-noise is
+    Full IFU (mask open), ADC deployed and tracking, Single field mode,
+    SLOW readout for every science frame (FAST only for centering and quick
+    looks). Rotator mode EQU. Targets are loaded from the LLAMAS catalogue
+    file (ObsPlan, the .csv); standards carry Gaia proper motions. Pointing
+    is checked once at the start of the night on a standard and is blind
+    after that; for a faint target the difference of two white-light
+    quick-look images confirms it is in the field. If the signal-to-noise is
     marginal on a first-priority target, please add sub-exposures rather than
     dropping the target.
 
@@ -55,18 +59,22 @@ backup_intro: >-
   timeline and may be observed in any order.
 
 calibrations_day:
-  - 11 bias frames
   - >-
-    A set of dark frames matching the longest science exposure of the night.
-    These are an input to our real-time quick-look analysis, not only to the
-    final reduction.
-  - 10 Qh spectroscopic flats with peak counts of $\sim 20{,}000 - 30{,}000$
-  - 3 arc lamp exposures
+    The standard LLAMAS afternoon sequence (std\_llamas\_cal\_sequence.csv:
+    bias, flats, arcs, darks), started no earlier than 15:00 local and
+    finished at least 30 minutes before sunset.
+  - >-
+    Dark exposure times set to the science sub-exposure lengths in the
+    timeline. These are an input to our real-time quick-look analysis, not
+    only to the final reduction.
+  - Apply calibration in the GUI afterwards, so the night's quick-look
+    extractions use them.
 
 calibrations_night:
   - >-
-    \textbf{Twilight sky flat, in evening twilight, before the first science
-    target.} This is required rather than optional: each fibre has its own
+    \textbf{Sky flats in the last 15 minutes before sunset, with the ADC in,
+    two per channel (blue, green, red) at 30{,}000--60{,}000 ADU.} This is
+    required rather than optional: each fibre has its own
     wavelength solution and the detector has ``smile'', so a fixed wavelength
     falls on a curve rather than a straight line across the chip. The sky
     emission lines are what register the fibres against one another, and
@@ -89,5 +97,8 @@ timeline_intro: >-
   faded faster than the fit implies. Priorities are ranked from 1st (highest).
 
 data_transfer: >-
-  Please upload the resulting data to Google Drive and send us a link. Live
-  transfer is not required; uploading in the morning is fine.
+  Raw frames go to /DATA\_BAADE/LLAMAS/ (directory utYYYYMMDD\_DD) and are
+  distributed by the LLAMAS team through box.com within a few days; we will
+  also copy them in the morning. The ObsLog CSV export and the observer's
+  notes are saved in the night's data directory so they travel with the
+  data.

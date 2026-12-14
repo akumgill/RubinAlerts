@@ -254,7 +254,7 @@ def main(argv=None) -> int:
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--standards", default="",
                     help="comma-separated Boyd standards to ladder (optional)")
-    ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
+    ap.add_argument("--bins", default="1.0-1.2,1.5-1.74")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
     ap.add_argument("--min-ztf", type=int, default=0,
                     help="reserve (P0) this many ZTF-only objects (a hedge)")

@@ -16,7 +16,8 @@ from .config import LLAMAS_CONFIG, LLAMASConfig
 from .models import ObsPlan
 from .normalize import (load_from_rubinalerts, load_targets_csv,
                         estimate_llamas_exposure, load_primary_program)
-from .output import write_timeline, write_catalog, write_summary
+from .output import (write_timeline, write_catalog, write_gui_catalog,
+                     write_summary)
 from .planner import (calculate_twilight, compute_observability,
                       create_schedule, night_window)
 from .prioritizer import rank_targets
@@ -360,6 +361,7 @@ def run_nightly(date: str,
 
     write_timeline(plan, str(out_dir / f'LLAMAS_{date_tag}_timeline.txt'))
     write_catalog(plan, str(out_dir / f'LLAMAS_{date_tag}_catalog.txt'))
+    write_gui_catalog(plan, str(out_dir / f'LLAMAS_{date_tag}_llamas.csv'))
     write_summary(plan, str(out_dir / f'LLAMAS_{date_tag}_summary.txt'),
                   accountant=accountant, ledger=ledger)
 

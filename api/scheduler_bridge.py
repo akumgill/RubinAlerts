@@ -380,7 +380,36 @@ def preview_plan(service, date: str, moon: str = None,
         "n_scheduled": len(plan.scheduled),
         "timeline": timeline,
         "overflow": overflow,
+        "standards": _planner_standards(plan),
     }
+
+
+def _planner_standards(plan) -> list:
+    """The planner's own bright standards (start / mid-night / end). They hold
+    time in the plan but are not timeline rows, so without this list the
+    catalogues the observer loads would not contain them."""
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    out = []
+    picks = ([("start", plan.standards_start)]
+             + [("mid", m) for m in (plan.standards_mid or [])]
+             + [("end", plan.standards_end)])
+    for role, s in picks:
+        if not s:
+            continue
+        try:
+            c = SkyCoord(s["ra"], s["dec"], unit=(u.hourangle, u.deg))
+        except Exception:
+            continue
+        t = s.get("time")
+        am = s.get("airmass")
+        out.append({"name": s["name"], "role": role,
+                    "ra": round(c.ra.deg, 5), "dec": round(c.dec.deg, 5),
+                    "vmag": s.get("vmag"),
+                    "airmass": None if am is None or not math.isfinite(am)
+                               else round(float(am), 2),
+                    "utc": t.datetime.strftime("%H:%M") if t is not None else None})
+    return out
 
 
 # Las Campanas Observatory (Magellan) — the site both LLAMAS and LDSS3 sit on.

@@ -43,3 +43,20 @@ def test_all_three_formats_render():
     assert "SN-A" in plan_export.catalog_text(dash)
     assert "SN-A" in plan_export.observing_csv(dash)
     assert "SN-A" in plan_export.observing_text(dash)
+
+
+def test_llamas_catalog_export_is_the_gui_csv_with_planner_standards():
+    """For LLAMAS the catalogue export is the GUI's own CSV ("Operating
+    LLAMAS" v1.1.0): EQU rotator, and the planner's bright standards (the
+    plan's ``standards``, not timeline rows) included with Gaia proper
+    motions from ref/standard_proper_motions.csv."""
+    dash = _dash()
+    dash["plan"]["instrument"] = "LLAMAS"
+    dash["plan"]["standards"] = [{"name": "LTT1020", "role": "mid",
+                                  "ra": 28.707, "dec": -27.4749}]
+    out = plan_export.catalog_text(dash).strip().splitlines()
+    assert out[0].startswith("Object,RA,Dec,Epoch")
+    names = [l.split(",")[0] for l in out[1:]]
+    assert names == ["SN-A", "LTT1020"]
+    ltt = out[2].split(",")
+    assert ltt[7] == "EQU" and float(ltt[4]) > 0.02    # 0.311"/yr -> s/yr

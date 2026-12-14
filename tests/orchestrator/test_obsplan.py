@@ -22,8 +22,10 @@ def test_tcs_catalog_matches_real_row_column_for_column():
     with open(os.path.join(_REPO, "ref", "march_obs_run", "catalog.cat")) as f:
         real = f.read().splitlines()[4].split("\t")     # the LTT2415 row
     assert real[1] == "LTT2415"
+    # the real file is an LDSS3 catalogue with zero proper motions
     ours = tcs_catalog([{"name": "LTT2415", "ra": LTT2415_RA,
-                         "dec": LTT2415_DEC, "n_exp": 3, "exp_sec": 60}])
+                         "dec": LTT2415_DEC, "n_exp": 3, "exp_sec": 60}],
+                       proper_motions={})
     fields = ours.strip().split("\t")
     assert len(real) == 15 and len(fields) == 16
     # column-for-column on the real file's 15; ours renumbers from 1 and
@@ -65,12 +67,29 @@ def test_plan_sheet_golden_line():
                     "Priority target\tN/A")
 
 
-def test_llamas_macro_provisional_marker():
+def test_tcs_catalog_llamas_rotator_and_standard_proper_motion():
+    """LLAMAS lines carry rotator 0.0 EQU ("Operating LLAMAS" v1.1.0), and a
+    standard its proper motion in the TCS units (RA s of time/yr, Dec "/yr)
+    with the position carried back to 2000.0."""
+    pms = {"LTT1020": (28.7110175, -27.4776256, 2016.0, 0.3110, -0.2321)}
+    rows = [{"name": "AT 2026akwc", "ra": 61.6962, "dec": -47.7446},
+            {"name": "LTT1020", "ra": 28.707, "dec": -27.4749}]
+    sci, ltt = [l.split("\t") for l in
+                tcs_catalog(rows, instrument="LLAMAS",
+                            proper_motions=pms).strip().split("\n")]
+    assert sci[5:9] == ["0.0", "0.0", "0.0", "EQU"]
+    assert ltt[2] == "01:54:50.27" and ltt[3].startswith("-27:28:35.7")
+    assert abs(float(ltt[5]) - 0.3110 / 0.887 / 15) < 2e-4   # s/yr, no cos
+    assert float(ltt[6]) == -0.2321 and ltt[7:9] == ["0.0", "EQU"]
+    # any other instrument keeps the LDSS3 file's rotator
+    assert tcs_catalog(rows[:1]).split("\t")[7:9] == ["-62.5", "HRZ"]
+
+
+def test_llamas_macro_is_a_readable_summary():
     row = {"name": "SN-X", "ra": 150.0, "dec": -29.0, "n_exp": 3,
            "exp_sec": 600}
     macro = llamas_macro([row])
-    assert "FORMAT PROVISIONAL" in macro and "Simcoe" in macro
-    assert "3 x 600s" in macro and "SN-X" in macro
+    assert "Single, SLOW, 3 x 600s" in macro and "SN-X" in macro
     assert ra_hms(150.0) in macro and dec_dms(-29.0) in macro
 
 
@@ -142,7 +161,10 @@ def test_obsplan_endpoint(client):
     assert "3x1170s" in b["plan_txt"]
     assert "3x600s" in b["plan_txt"]       # 30 min -> 600 s subs
     assert "3x900s" in b["plan_txt"]       # 45 min -> 900 s subs
-    assert "FORMAT PROVISIONAL" in b["instrument_macro"]
+    assert "SLOW" in b["instrument_macro"]
+    # LLAMAS: rotator EQU in the TCS lines, and the GUI's own catalogue
+    assert all(l.split("\t")[8] == "EQU" for l in cat_lines)
+    assert b["llamas_csv"].startswith("Object,RA,Dec,Epoch")
     # ordering follows tonight's observability windows: RA 280 rises (and
     # sets) before RA 290 on any night, so SN-0 precedes SN-2
     assert b["order"].index("SN-0") < b["order"].index("SN-2")
@@ -304,6 +326,48 @@ def test_standard_prints_the_band_its_magnitude_is_actually_in():
     assert "V mag = 18.66" not in tex     # the bug this covers
 
 
+def test_request_package_lists_the_planners_bright_standards_in_order():
+    """The planner's mid-night and end-of-night bright standards hold time in
+    the plan but are not timeline rows. They were in both catalogues with no
+    instruction to take them; the PDF and the timeline file must list them at
+    their UT, with the start standard first and the end standard last. An
+    airmass leg with no queue to ask prints its Gaia G band, not V."""
+    from scripts.make_request_package import (plan_to_night,
+                                              planner_standard_rows,
+                                              timeline_with_standards)
+    plan = {"date": "2026-12-15", "timeline": [
+        {"target": "SN A", "ra": 10.0, "dec": -20.0, "exp_min": 10,
+         "utc": "01:12-01:31", "tier": "P1"},
+        {"target": "WDFS0238-36@am1.0-1.2", "ra": 39.6, "dec": -36.0,
+         "exp_min": 10, "utc": "04:07-04:26", "mag": 18.2},
+        {"target": "SN B", "ra": 150.0, "dec": 1.0, "exp_min": 10,
+         "utc": "04:49-05:09", "tier": "P1"}],
+        "standards": [
+        {"name": "CD-34d241", "role": "start", "ra": 10.4, "dec": -33.6,
+         "vmag": 11.23, "utc": None},
+        {"name": "LTT1020", "role": "mid", "ra": 28.7, "dec": -27.5,
+         "vmag": 11.52, "utc": "04:42"},
+        {"name": "HILT600", "role": "end", "ra": 101.3, "dec": 2.1,
+         "vmag": 10.44, "utc": None}]}
+    names = [t["name"] for t in plan_to_night(plan)["targets"]]
+    assert names == ["SN A", "WDFS0238-36@am1.0-1.2", "LTT1020", "SN B",
+                     "HILT600"]
+    wd = plan_to_night(plan)["targets"][1]
+    assert wd["band"] == "G"
+
+    rows = [{"name": e["target"], "start": e["utc"].split("-")[0]}
+            for e in plan["timeline"]]
+    std_rows = planner_standard_rows(plan, plan["date"])
+    order = [r["name"] for r in timeline_with_standards(rows, std_rows)]
+    assert order == ["CD-34d241", "SN A", "WDFS0238-36@am1.0-1.2",
+                     "LTT1020", "SN B", "HILT600"]
+    # the people-facing table shows tonight's position, not the list's:
+    # LTT1020 is 20" from its standards.txt position by 2026
+    (ltt,) = [r for r in std_rows if r["name"] == "LTT1020"]
+    years = 2026 + 11 / 12 + 14 / 365.25 - 2016.0
+    assert abs(ltt["dec"] - (-27.4776256 - 0.2321 * years / 3600)) < 1e-6
+
+
 def test_preview_exp_min_is_shutter_time_not_the_charged_slot(client):
     """exp_min is split into sub-exposures by the plan table, the exports and
     the request package, so it must be shutter-open time. It used to carry the
@@ -338,7 +402,8 @@ def test_llamas_gui_catalog_format_and_proper_motion():
            "LTT1020": (28.7110175, -27.4776256, 2016.0, 0.3110, -0.2321)}
     rows = [{"name": "AT 2026akwc", "ra": 61.6962, "dec": -47.7446},
             {"name": "EG21@am1.0-1.2", "ra": 47.62917, "dec": -68.60094},
-            {"name": "EG21@am1.5-2.0", "ra": 47.62917, "dec": -68.60094}]
+            {"name": "EG21@am1.5-2.0", "ra": 47.62917, "dec": -68.60094},
+            {"name": "LTT1020", "ra": 28.707, "dec": -27.4749}]
     out = llamas_gui_catalog(rows, pms).strip().splitlines()
     assert out[0] == LLAMAS_GUI_HEADER
     sci = out[1].split(",")
@@ -348,8 +413,10 @@ def test_llamas_gui_catalog_format_and_proper_motion():
     assert eg[0] == "EG21" and abs(float(eg[4]) - 0.007248) < 2e-6
     assert abs(float(eg[5]) + 0.103237) < 1e-6
     assert sum(1 for l in out if l.startswith("EG21,")) == 1   # legs listed once
-    # LTT1020 is appended (a planner standard), carried back 16 yr to 2000.0:
-    # 0.311"/yr * 16 / cos(-27.48) = 5.6" = 0.37 s of RA: Gaia 01:54:50.64 -> 50.27
+    # LTT1020 (a planner standard, passed as a row) gets its Gaia position
+    # carried back 16 yr to 2000.0: 0.311"/yr * 16 / cos(-27.48) = 5.6" =
+    # 0.37 s of RA: Gaia 01:54:50.64 -> 50.27
     ltt = [l for l in out if l.startswith("LTT1020,")][0].split(",")
     assert ltt[1] == "01:54:50.27" and ltt[2].startswith("-27:28:35.7")
-    assert llamas_gui_catalog(rows, pms, extra_standards=False).count("LTT1020") == 0
+    # stars in the PM file that are not rows are NOT appended
+    assert len(out) == 1 + 3

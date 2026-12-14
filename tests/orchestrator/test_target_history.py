@@ -327,3 +327,52 @@ def test_cli_record_night_and_ledger(setup, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['orchestrator', 'ledger'])
     cli.main()
     assert 'SN2026aa' in capsys.readouterr().out
+
+
+def test_llamas_obslog_export_is_read_and_associated_by_name(tmp_path):
+    """The LLAMAS GUI's ObsLog CSV ("Operating LLAMAS" v1.1.0) has no
+    coordinates: records associate by catalogue name, including an 18-digit
+    Rubin diaObjectId that must not be read as a float. A quick-look copy
+    collapses into its exposure, a difference image and a 'sky' frame are not
+    science, FAST frames are centering, and a start just before UT midnight
+    keeps the previous date though the file was written after it."""
+    cands = pd.DataFrame({
+        'object_id': ['SN2026aa', 'rubin1'],
+        'diaObjectId': [np.nan, '171264332324667429'],
+        'tns_name': ['SN 2026aa', None],
+        'ra': [75.0, 80.0], 'dec': [-30.0, -25.0],
+        'peak_mag': [19.0, 22.0], 'peak_mjd': [PEAK, PEAK],
+        'delta_t': [1.0, 1.0], 'redshift': [np.nan, np.nan],
+        'z_best': [0.05, 0.3]})
+    cpath = tmp_path / 'cands.csv'
+    cands.to_csv(cpath, index=False)
+    d = '/home/llamas-admin/images/20261215_16/'
+    log = pd.DataFrame({
+        'Filename': [d + 'LLAMAS_2026-12-16_00-01-30.2_SCI01_mef.fits',
+                     d + 'LLAMAS_2026-12-16_00-01-30.2_SCI01_mef_white.fits',
+                     d + 'LLAMAS_2026-12-15_23-50-10.0_SCI00_mef.fits',
+                     d + 'LLAMAS_2026-12-16_00-30-00.0_SCI02_mef.fits',
+                     d + 'LLAMAS_2026-12-16_00-30-00.0_SCI02_diff.fits',
+                     d + 'LLAMAS_2026-12-16_00-40-00.0_SCI03_mef.fits'],
+        'Object': ['SN2026aa', 'SN2026aa', 'SN2026aa', '171264332324667429',
+                   '171264332324667429', 'sky'],
+        'Req.expo.time': [200.0, 200.0, 10.0, 600.0, 600.0, 600.0],
+        'UTC': ['23:57:10', '23:57:10', '23:49:50', '00:19:00', '00:19:00',
+                '00:29:00'],
+        'Airmass': [1.1, 1.1, 1.1, 1.3, 1.3, 1.3],
+        'Readout': ['SLOW', 'SLOW', 'FAST', 'SLOW', 'SLOW', 'SLOW'],
+        'Comment (max. 45 chars)': ['', '', 'centering', '', '', 'sky background']})
+    lpath = tmp_path / 'obslog.csv'
+    log.to_csv(lpath, index=False)
+    recs = load_observation_records(str(lpath))
+    assert len(recs) == 5                                # diff image skipped
+    assert recs[0]['utc_start'] == '2026-12-15T23:57:10'  # rolled back a day
+    assert recs[1]['filename'] == 'LLAMAS_2026-12-16_00-01-30.2_SCI01_mef.fits'
+    science, dropped = science_records(recs)
+    assert sorted(r['object_name_raw'] for r in science) == [
+        '171264332324667429', 'SN2026aa']
+    res = record_night(D1, recs, load_candidate_table(str(cpath)),
+                       TargetLedger.load(str(tmp_path / 'h.json')))
+    got = {c['target']: c['minutes'] for c in res['charges']}
+    assert got == {'SN2026aa': pytest.approx(200 / 60.0),
+                   'rubin1': pytest.approx(10.0)}

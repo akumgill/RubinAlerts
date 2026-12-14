@@ -64,6 +64,16 @@ def _is_standard(name: str) -> bool:
             or n.startswith("WDFS"))
 
 
+def _ut_minutes(hhmm) -> float:
+    """'04:42' -> minutes after 12:00 UT, so a Chilean night (about 23 UT to
+    10 UT) sorts in observing order across midnight. Unknown -> +inf."""
+    try:
+        h, m = str(hhmm).strip()[:5].split(":")
+        return (int(h) * 60 + int(m) - 720) % 1440
+    except (ValueError, AttributeError):
+        return float("inf")
+
+
 def plan_to_night(plan: dict, queue: dict = None) -> dict:
     """Preview response -> the night dict request_package expects."""
     from orchestrator.obsfiles import split_subexposures
@@ -71,24 +81,56 @@ def plan_to_night(plan: dict, queue: dict = None) -> dict:
     targets = []
     for e in plan.get("timeline", []):
         n_exp, exp_sec = split_subexposures(e.get("exp_min"))
+        name = e.get("target", "")
+        band = (queue.get(name) or {}).get("band")
+        if band is None and "@am" in name:
+            # an airmass-binned leg comes from enqueue_standards, whose
+            # catalogue magnitudes are Gaia G; offline there is no queue to ask
+            band = "G"
         targets.append({
-            "name": e.get("target", ""),
+            "name": name,
             "priority": e.get("tier", ""),
             "mag": e.get("mag"),
-            "band": (queue.get(e.get("target", "")) or {}).get("band"),
+            "band": band,
             "n_exp": n_exp, "exp_sec": exp_sec,
-            "is_standard": _is_standard(e.get("target", "")),
+            "is_standard": _is_standard(name),
+            "_start": _ut_minutes((e.get("utc") or "").split("-")[0]),
         })
+    # The planner's mid-night and end-of-night bright standards hold time in
+    # the plan but are not timeline rows; without them here the observer has
+    # them in the catalogue and no instruction to take them.
+    for s in plan.get("standards") or []:
+        if s.get("role") not in ("mid", "end"):
+            continue
+        when = (f"about {s['utc']} UT" if s.get("role") == "mid" and s.get("utc")
+                else "end of the night, in morning twilight")
+        targets.append({
+            "name": s["name"], "mag": s.get("vmag"), "band": "V",
+            "n_exp": 1, "exp_sec": 60, "is_standard": True,
+            "observations": [f"Spectrum: 1x60s, {when}. Bright flux standard."],
+            "_start": (_ut_minutes(s.get("utc")) if s.get("role") == "mid"
+                       else float("inf")),
+        })
+    order = sorted(range(len(targets)),
+                   key=lambda i: (targets[i]["_start"], i))
+    targets = [targets[i] for i in order]
+    for t in targets:
+        t.pop("_start")
     # The early-night calibration stack. Chris's real-time tool needs darks, a
-    # twilight sky flat (fibre wavelength registration) and a continuum source
-    # for flux normalisation, and the flat has to be taken IN TWILIGHT, so it
-    # heads the timeline rather than sitting in the calibration section alone.
+    # sky flat (fibre wavelength registration) and a continuum source for flux
+    # normalisation. The LLAMAS manual (v1.1.0) takes sky flats in the last
+    # 15 min BEFORE SUNSET with the ADC in, so they head the timeline rather
+    # than sitting in the calibration section alone.
+    start_std = next((s["name"] for s in plan.get("standards") or []
+                      if s.get("role") == "start"), None)
     pre = [
-        {"what": "Twilight sky flat (evening twilight, before first target)",
-         "detail": "Required for per-fibre wavelength registration; please "
-                   "take before the first science target."},
-        {"what": "Bright flux standard (continuum reference)",
-         "detail": "Spectrum: 1x60s"},
+        {"what": "Sky flats (last 15 min before sunset, ADC in)",
+         "detail": "Required for per-fibre wavelength registration. FAST 1 s "
+                   "test, then SLOW, two per channel: blue, green, red; "
+                   "30,000-60,000 ADU."},
+        {"what": ("Bright flux standard " + start_std + " (continuum reference)"
+                  if start_std else "Bright flux standard (continuum reference)"),
+         "detail": "Spectrum: 1x60s. Also the night's pointing check."},
     ]
     return {"date": plan.get("date"), "targets": targets, "pre_night": pre}
 
@@ -149,6 +191,66 @@ def _write_finders(rows: list, finders_dir: str, skip: bool = False):
         (made if ok else missing).append(name)
     logger.info("finder charts: %d made, %d missing", len(made), len(missing))
     return made, missing
+
+
+def planner_standard_rows(plan: dict, date: str) -> list:
+    """Catalogue rows for the planner's bright standards (start, mid-night,
+    end). The site plan carries them as ``standards``; a plan saved before
+    that field existed gets the same picks from select_standards."""
+    stds = plan.get("standards")
+    if stds is None:
+        try:
+            from orchestrator.planner import (calculate_twilight,
+                                              select_standards,
+                                              DEFAULT_STANDARDS_PATH)
+            from astropy.coordinates import SkyCoord
+            import astropy.units as u
+            evening, morning = calculate_twilight(date)
+            start, end, mids = select_standards(str(DEFAULT_STANDARDS_PATH),
+                                                evening, morning)
+            stds = []
+            for s in [start, *mids, end]:
+                if s:
+                    c = SkyCoord(s["ra"], s["dec"], unit=(u.hourangle, u.deg))
+                    stds.append({"name": s["name"], "ra": c.ra.deg,
+                                 "dec": c.dec.deg, "vmag": s.get("vmag"),
+                                 "role": ("start" if s is start else
+                                          "end" if s is end else "mid"),
+                                 "utc": None})
+        except Exception as e:
+            logger.warning("could not recompute the planner standards (%s)", e)
+            stds = []
+    from orchestrator.obsfiles import standard_position_at
+    y, m, d = (int(x) for x in date.split("-"))
+    year = y + (m - 1) / 12.0 + (d - 1) / 365.25
+
+    def pos(s):
+        # the catalogues apply the motion themselves (epoch 2000 + PM); the
+        # timeline table is read by a person, so it shows tonight's position
+        return (standard_position_at(s["name"], year)
+                or (float(s["ra"]), float(s["dec"])))
+    return [{"name": s["name"], "ra": pos(s)[0], "dec": pos(s)[1],
+             "mag": s.get("vmag"), "n_exp": 1, "exp_sec": 60,
+             "role": s.get("role"), "utc": s.get("utc"),
+             "start": {"start": "evening twilight",
+                       "end": "morning twilight"}.get(s.get("role"),
+                                                     s.get("utc") or ""),
+             "notes": "planner standard"}
+            for s in stds]
+
+
+def timeline_with_standards(rows: list, std_rows: list) -> list:
+    """The observer's table in observing order: start standard, the
+    timeline with each mid-night standard at its UT, end standard last."""
+    def key(i_r):
+        i, r = i_r
+        role = r.get("role")
+        if role == "start":
+            return (-1.0, i)
+        if role == "end":
+            return (float("inf"), i)
+        return (_ut_minutes(r.get("utc") if role == "mid" else r.get("start")), i)
+    return [r for _, r in sorted(enumerate(rows + std_rows), key=key)]
 
 
 def fetch_queue(api: str, key: str) -> dict:
@@ -221,20 +323,22 @@ def main(argv=None) -> int:
                      "n_exp": n_exp, "exp_sec": exp_sec,
                      "start": (e.get("utc") or "").split("-")[0],
                      "notes": ""})
+    # Pointing list = timeline rows + the planner's bright standards, which
+    # hold time in the plan but are not timeline rows. Standards get Gaia
+    # proper motions (ref/standard_proper_motions.csv) in both catalogues.
+    std_rows = planner_standard_rows(plan, args.date)
+    pointings = rows + std_rows
     cat_name = f"{stem}_catalog"
     with open(os.path.join(obsplan, cat_name), "w") as f:
-        f.write(tcs_catalog(rows))
+        f.write(tcs_catalog(pointings, instrument=inst))
     with open(os.path.join(obsplan, f"{stem}_timeline"), "w") as f:
-        f.write(night_plan(rows))
+        f.write(night_plan(timeline_with_standards(rows, std_rows)))
     if inst.upper() == "LLAMAS":
         # The LLAMAS GUI loads its own CSV from llamas1, not LCO's upload
-        # ("Operating LLAMAS" v1.1.0, Catalogs); standards get Gaia proper
-        # motions and the planner's bright standards are appended.
-        from orchestrator.obsfiles import llamas_gui_catalog, load_proper_motions
-        pm_path = os.path.join(_REPO, "ref", "standard_proper_motions.csv")
-        pms = load_proper_motions(pm_path) if os.path.exists(pm_path) else {}
+        # ("Operating LLAMAS" v1.1.0, Catalogs).
+        from orchestrator.obsfiles import llamas_gui_catalog
         with open(os.path.join(obsplan, f"{stem}_llamas.csv"), "w") as f:
-            f.write(llamas_gui_catalog(rows, pms))
+            f.write(llamas_gui_catalog(pointings))
     made, missing = _write_finders(rows, finders, skip=args.no_finders)
     if missing:
         with open(os.path.join(finders, "README.txt"), "w") as f:
@@ -242,7 +346,15 @@ def main(argv=None) -> int:
                     + "".join(f"  {n}\n" for n in missing)
                     + "Make these by hand before submission.\n")
 
-    meta["catalog_file"] = cat_name
+    if inst.upper() == "LLAMAS":
+        meta["catalog_file"] = f"{stem}_llamas.csv"
+        meta["catalog_note"] = (
+            "This is the LLAMAS GUI catalogue: copy it to "
+            "/home/llamas-admin/images/catalogs on llamas1 and load it from the "
+            "Catalog tab. The same pointings in LCO TCS format are in "
+            f"{cat_name}. Standards carry Gaia proper motions in both.")
+    else:
+        meta["catalog_file"] = cat_name
     queue = fetch_queue(args.api, args.key) if (args.api and args.key) else {}
     meta["backup"] = plan_to_backup(plan, queue)
     tex = request_package([plan_to_night(plan, queue)], meta)

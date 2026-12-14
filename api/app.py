@@ -355,7 +355,11 @@ def export_plan(request: Request, instrument: str = "LDSS3",
     from . import plan_export
     dash = dashboard_data(svc, date, instrument, caller_program=program)
     fmt = fmt.lower()
-    if fmt == "catalog":
+    if fmt == "catalog" and instrument.upper() == "LLAMAS":
+        # the LLAMAS GUI's own CSV ("Operating LLAMAS" v1.1.0)
+        body, ext, ctype = (plan_export.llamas_catalog_csv(dash),
+                            "llamas.csv", "text/csv")
+    elif fmt == "catalog":
         body, ext, ctype = plan_export.catalog_text(dash), "cat", "text/plain"
     elif fmt == "csv":
         body, ext, ctype = plan_export.observing_csv(dash), "csv", "text/csv"
@@ -522,13 +526,17 @@ def obsplan(request: Request, payload: dict = Body(...),
         logger.warning("obsplan: could not assign start times (%s)", e)
 
     from orchestrator.obsfiles import (tcs_catalog, plan_sheet, llamas_macro,
-                                       night_plan)
-    return {"date": date, "instrument": instrument,
-            "order": [r["name"] for r in rows],
-            "catalog_cat": tcs_catalog(rows),
-            "plan_txt": plan_sheet(rows, date, instrument),
-            "night_plan": night_plan(rows),
-            "instrument_macro": llamas_macro(rows)}
+                                       night_plan, llamas_gui_catalog)
+    out = {"date": date, "instrument": instrument,
+           "order": [r["name"] for r in rows],
+           "catalog_cat": tcs_catalog(rows, instrument=instrument),
+           "plan_txt": plan_sheet(rows, date, instrument),
+           "night_plan": night_plan(rows),
+           "instrument_macro": llamas_macro(rows)}
+    if str(instrument).upper() == "LLAMAS":
+        # the file the LLAMAS GUI loads ("Operating LLAMAS" v1.1.0)
+        out["llamas_csv"] = llamas_gui_catalog(rows)
+    return out
 
 
 # ---------------------------------------------------------------------------

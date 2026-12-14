@@ -44,7 +44,7 @@ def _load(name):
 class Option:
     label: str
     sub_exposures: int = 3
-    readout_seconds: float = 60.0
+    readout_seconds: float = None   # None = LLAMASConfig's (67 s, the GUI's)
     std_minutes: float = 10.0
     mid_standard: bool = True
     warmups: int = 3
@@ -95,8 +95,9 @@ def run_option(night_dir, date, top, standards, bins, opt, exclude=()):
     from orchestrator.config import LLAMASConfig
     from orchestrator.run_nightly import run_nightly
     from api.scheduler_bridge import night_length_for, _moon_phase_for
-    cfg = LLAMASConfig(sub_exposures=opt.sub_exposures,
-                       readout_seconds=opt.readout_seconds)
+    kw = ({} if opt.readout_seconds is None
+          else {"readout_seconds": opt.readout_seconds})
+    cfg = LLAMASConfig(sub_exposures=opt.sub_exposures, **kw)
     if not opt.mid_standard:
         cfg.standard_interleave_hours = 0.0
     items = queue_rows(night_dir, date, top, standards, bins, opt, cfg, exclude)
@@ -139,14 +140,14 @@ def _survey_map(night_dir):
 DEFAULT_OPTIONS = [
     Option("As planned before: 3x200 s, fast readout (no readout cost)",
            readout_seconds=0.0),
-    Option("3x200 s, slow readout (cookbook science mode)"),
+    Option("3x200 s, slow readout (science mode, 67 s reads)"),
     Option("2x300 s slow", sub_exposures=2),
     Option("1x600 s slow", sub_exposures=1),
     Option("3x200 s slow, WDFS visits 5 min", std_minutes=5.0),
-    Option("3x200 s slow, no mid-night LTT1020", mid_standard=False),
+    Option("3x200 s slow, no mid-night bright standard", mid_standard=False),
     Option("3x200 s slow, 2 warm-ups", warmups=2),
     Option("3x200 s slow, no warm-ups", warmups=0),
-    Option("2x300 s slow, WDFS 5 min, no LTT1020, 2 warm-ups",
+    Option("2x300 s slow, WDFS 5 min, no mid-night std, 2 warm-ups",
            sub_exposures=2, std_minutes=5.0, mid_standard=False, warmups=2),
 ]
 
@@ -157,7 +158,7 @@ def main(argv=None) -> int:
     ap.add_argument("--date", required=True)
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--standards", default="WDFS0238-36,WDFS0956-38")
-    ap.add_argument("--bins", default="1.0-1.2,1.5-2.0")
+    ap.add_argument("--bins", default="1.0-1.2,1.5-1.74")
     ap.add_argument("--out", default=None, help="write a Markdown table here")
     ap.add_argument("--exclude", default="",
                     help="comma-separated names to leave out (as tabletop_night)")

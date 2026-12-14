@@ -333,7 +333,9 @@ def test_readout_model_and_visit_split():
     at least sub_exposures frames and honours the per-frame cap."""
     from orchestrator.config import LLAMASConfig
     c = LLAMASConfig()
-    assert c.visit_overhead_minutes == c.overhead_minutes + 2.0   # 3 x 60 s
+    # the GUI's 67-s SLOW read ("Operating LLAMAS" v1.1.0), two extra frames
+    assert c.readout_seconds == 67.0
+    assert abs(c.visit_overhead_minutes - (c.overhead_minutes + 2 * 67 / 60)) < 1e-9
     assert LLAMASConfig(readout_seconds=0.0).visit_overhead_minutes == c.overhead_minutes
     assert LLAMASConfig(sub_exposures=1).visit_overhead_minutes == c.overhead_minutes
     assert c.split_visit(600) == (3, 200)

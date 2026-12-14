@@ -280,6 +280,44 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     standard, difference images for faint targets, ObsLog export, data via
     box.com.
   548 tests pass.
+- **Applied the manual** (Akum: "everything we need to change ... apply").
+  - Plan model: `readout_seconds` 60 -> 67 (the GUI's t_read); visit
+    overhead 9.23 min. Standards' top bin 1.5-2.0 -> 1.5-1.74 (enqueue,
+    tabletop, plan_options defaults); `std_spread_max_airmass` 2.0 -> 1.74,
+    `std_high_airmass` 1.9 -> 1.7.
+  - TCS catalogue: LLAMAS rotator `0.0 EQU` (was LDSS3's -62.5 HRZ) and Gaia
+    PMs for standards in LCO's own units (RA s/yr, Dec "/yr). The GUI CSV
+    is now written everywhere the TCS one is: site export (fmt=catalog,
+    LLAMAS -> `.llamas.csv`), `/v1/obsplan` (`llamas_csv`), run-nightly/plan
+    CLI (`LLAMAS_<date>_llamas.csv`), the request package.
+  - The planner's bright standards (start/mid/end) now ride in the site
+    plan as `standards` and go into both catalogues, the timeline file and
+    the PDF timeline (they held time in the plan but no document told the
+    observer to take them). 1x60s each, as in the Sep timelines; the CLI
+    timeline said 2x30s, now 1x60s too. Timeline tables show tonight's
+    position (LTT1020 is 20" from its standards.txt position); catalogues
+    carry epoch 2000 + PM. `ref/standard_proper_motions.csv` now covers 55
+    stars (LDSS3 V 8.5-12.5, dec < +30, plus Boyd), LTT4364 by hand (2.7"/yr
+    needed a 2' cone).
+  - `llamas_macro` is a readable summary only: LLAMAS has no macro
+    language, targets go in through the Catalog tab.
+  - record-night reads the ObsLog CSV export (`llamas_obslog_records`;
+    FAST rows = acquisition, `_diff` skipped, date from the filename).
+    `load_candidate_table` reads ID columns as str: 18-digit Rubin IDs were
+    losing precision as floats.
+  - Planner bug found by the 67-s change: `_free` compared
+    (win_end - dur) + dur > win_end, which float error made true by a few ps,
+    so a mandatory target's window-end slot was always refused. 1-s
+    tolerance; `test_mandatory_fits_exactly_at_its_window_end`.
+  - Request package yaml: Single/SLOW/EQU, catalogue path, cal sequence
+    15:00 to sunset-30, sky flats last 15 min before sunset with the ADC in,
+    data via /DATA_BAADE/LLAMAS/ + box.com. Still says "one arc and one flat
+    after each spectroscopic sequence": the manual does not ask for it and
+    the plan does not budget it. Akum to decide.
+  - Restaged (scratch DB, --exclude the two AGN): 19 visits, 12 Rubin SNe,
+    6.39 h science, 19.2-min slots, no warnings; standards CD-34d241,
+    LTT1020 (04:42, airmass 1.51), HILT600. Package rebuilt in
+    nights/dec15_package_final, options table refreshed. 553 tests pass.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

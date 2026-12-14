@@ -42,7 +42,8 @@ class LLAMASConfig:
     # 30 min cleanly separates the real case it was built for (2026ejy, 19 min
     # of slack) from the comfortable field (224 min) — see planner.py.
     urgency_horizon_minutes: float = 30.0
-    # Wall-clock block reserved for each MID-NIGHT standard (2x30s + acquire).
+    # Wall-clock block reserved for each MID-NIGHT standard: 1x60s (the
+    # collaboration's own timelines) + 162 s GUI setup + 67 s read = 4.8 min.
     # Start/end standards live in twilight and consume no dark time.
     std_block_minutes: float = 6.0
     # Multi-program fairness tolerance: a program may not exceed its share of
@@ -83,12 +84,14 @@ class LLAMASConfig:
     # invariant and only the atmosphere differs between the two
     # (Chris Stubbs, 2026-08-18 and 2026-11-11).
     std_airmass_spread: bool = True
-    # LLAMAS hard ceiling: the ADC works only to airmass 2.0 and science needs
-    # ADC tracking, and Baade's LLAMAS elevation limit is +30-32 deg (airmass
-    # ~1.9-2.0) — LCO LLAMAS cookbook, read 2026-12-13. The old 2.6 ceiling
-    # planned standard legs the telescope cannot take.
-    std_high_airmass: float = 1.9        # airmass the high anchor aims for
-    std_spread_max_airmass: float = 2.0  # ceiling when chasing the high anchor
+    # LLAMAS ceiling: operations stop at airmass 2.0 (+30 deg elevation), but
+    # the ADC compensates dispersion only down to 35 deg elevation, airmass
+    # 1.74 ("Operating LLAMAS" v1.1.0, Instrument configuration; read
+    # 2026-12-13). A standard is a flux measurement, so its legs stay where
+    # the ADC still works. (The cookbook's "ADC limit 2.0" was the operating
+    # limit; the old 2.6 ceiling planned legs the telescope cannot take.)
+    std_high_airmass: float = 1.7         # airmass the high anchor aims for
+    std_spread_max_airmass: float = 1.74  # ceiling when chasing the high anchor
     std_same_star_bonus: float = 12.0    # favours continuity for the fit
     # Cadence for mid-night standard insertion. In addition to the start/end
     # standards, insert one standard roughly every this many hours of night
@@ -192,15 +195,17 @@ class LLAMASConfig:
     # frames are the only CR rejection). 1 restores single-frame visits.
     sub_exposures: int = 3
 
-    # Readout. LLAMAS cookbook (read 2026-12-13): SLOW is the science mode,
-    # 60 s and 2.6 e- read noise; FAST is 10 s but 12 e-, for centering and
-    # quicklook. At R ~ 2000 a 0.75" spaxel collects only tens of sky
+    # Readout. LLAMAS cookbook and manual v1.1.0 (read 2026-12-13): SLOW is
+    # the science mode, ~1 min and < 3 e- read noise; FAST is ~10 s but 12 e-,
+    # for centering and quick looks. 67 s is the figure the GUI itself uses
+    # in its time estimates (manual, "t_read 67.0"; it calls them
+    # conservative). At R ~ 2000 a 0.75" spaxel collects only tens of sky
     # electrons per pixel in a few minutes, so fast reads would dominate the
     # noise on an r ~ 22 target. ``overhead_minutes`` was calibrated on planned
     # gaps and is taken to cover ONE readout; each further sub-exposure adds
     # ``readout_seconds``. That may double-count if the calibration already
     # held all the reads, so the extra is an upper bound. 0 turns it off.
-    readout_seconds: float = 60.0
+    readout_seconds: float = 67.0
 
     @property
     def visit_overhead_minutes(self) -> float:

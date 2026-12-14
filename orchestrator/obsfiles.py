@@ -7,22 +7,25 @@ column-for-column; the third is provisional:
   tcs_catalog   — Magellan TCS catalog, modeled on ref/march_obs_run/
                   catalog.cat (a genuine catalog from a real run):
                   TAB-separated, 16 fields: index, name, RA HH:MM:SS.SS,
-                  Dec ±DD:MM:SS.SS, equinox 2000.0, pm 0.0 0.0, rotator
-                  offset -62.5, mode HRZ, then two empty guide-star slots
-                  (00:00:00.0 +00:00:00 2000.0), and the epoch LCO's format
-                  page adds as field 16. NOTE: orchestrator/output.py's
-                  older writer mixed tabs and spaces — the real file is
-                  all-tab, which is what we emit here.
+                  Dec ±DD:MM:SS.SS, equinox 2000.0, proper motion (RA in s
+                  of time/yr, Dec in "/yr), rotator offset and mode, then two
+                  empty guide-star slots (00:00:00.0 +00:00:00 2000.0), and
+                  the epoch LCO's format page adds as field 16. Rotator:
+                  -62.5 HRZ for LDSS3 (that real file), 0.0 EQU for LLAMAS
+                  ("Operating LLAMAS" v1.1.0). Standards carry Gaia proper
+                  motions (ref/standard_proper_motions.csv).
+  llamas_gui_catalog — the LLAMAS GUI's own catalogue CSV (manual v1.1.0),
+                  the file the observer actually loads on llamas1.
   plan_sheet    — the observer plan-sheet convention of
                   ref/LDSS_ObsPlan_Generator/example_targets.txt:
                   TAB-separated: name, RA hms, Dec dms, ra deg, dec deg,
                   priority, date, instrument (the example's unused 'N/A'
                   column, repurposed as agreed), mag, '3x900s' exposure
                   triplet, note, link.
-  llamas_macro  — LLAMAS instrument macro commands: FORMAT UNKNOWN pending
-                  Rob Simcoe / LCO docs. Kept behind this serializer
-                  interface with a clearly-marked provisional implementation
-                  so swapping in the real dialect touches ONE function.
+  llamas_macro  — a readable per-target block (pointing + exposure
+                  sequence). LLAMAS has no macro language: the manual's
+                  interface is the Catalog tab (llamas_gui_catalog) plus the
+                  Observe tab, so this stays a human summary.
 
 All serializers take plain row dicts:
   {name, ra, dec (deg), mag, priority ('P1'.. or int), n_exp, exp_sec,
@@ -37,8 +40,15 @@ import math
 
 logger = logging.getLogger(__name__)
 
-TCS_ROTATOR_OFFSET = "-62.5"
+TCS_ROTATOR_OFFSET = "-62.5"   # LDSS3, from ref/march_obs_run/catalog.cat
 TCS_ROTATOR_MODE = "HRZ"
+# LLAMAS: "Make sure rotator mode is EQU (preferred for LLAMAS)", angle 0
+# ("Operating LLAMAS" v1.1.0, Catalogs). EQU keeps north fixed on the IFU
+# and flips 180 deg as needed to stay inside the rotator limits.
+TCS_ROTATOR = {"LLAMAS": ("0.0", "EQU")}
+STANDARD_PM_PATH = __import__("os").path.join(
+    __import__("os").path.dirname(__file__), "..", "ref",
+    "standard_proper_motions.csv")
 _TCS_GUIDE_SLOT = ("00:00:00.0", "+00:00:00", "2000.0")
 TCS_EPOCH = "2000.0"   # 16th field, LCO catalogue format
 
@@ -101,7 +111,8 @@ def catalog_name(name: str) -> str:
     return "".join(n.split())
 
 
-def tcs_catalog(rows: list[dict]) -> str:
+def tcs_catalog(rows: list[dict], instrument: str | None = None,
+                proper_motions: dict | None = None) -> str:
     """Magellan TCS catalogue: LCO's 16-field format.
 
     Fields 1-15 match ref/march_obs_run/catalog.cat (a catalogue from a real
@@ -110,23 +121,60 @@ def tcs_catalog(rows: list[dict]) -> str:
     we write 2000.0, valid whatever the proper motion. Names go through
     catalog_name(), and a star that appears several times (one standard,
     several airmass legs) is listed once.
+
+    ``instrument`` picks the rotator (LLAMAS: 0.0 EQU; anything else keeps
+    the LDSS3 file's -62.5 HRZ). A name found in ``proper_motions`` (default:
+    ref/standard_proper_motions.csv; pass {} for none) gets its Gaia
+    position carried to 2000.0 and its proper motion, in the format page's
+    units: RA in seconds of time per year, Dec in arcsec per year.
     """
+    pms = default_proper_motions() if proper_motions is None else proper_motions
+    rot = TCS_ROTATOR.get(str(instrument or "").upper(),
+                          (TCS_ROTATOR_OFFSET, TCS_ROTATOR_MODE))
     lines, seen = [], set()
     for r in rows:
         name = catalog_name(r["name"])
         if name in seen:
             continue
         seen.add(name)
-        fields = (str(len(seen)), name, ra_hms(r["ra"]), dec_dms(r["dec"]),
-                  "2000.0", "0.0", "0.0", TCS_ROTATOR_OFFSET, TCS_ROTATOR_MODE,
+        ra, dec, pm_ra, pm_dec = _pm_position(name, r["ra"], r["dec"], pms)
+        fields = (str(len(seen)), name, ra_hms(ra), dec_dms(dec),
+                  "2000.0", _pm_str(pm_ra), _pm_str(pm_dec), *rot,
                   *_TCS_GUIDE_SLOT, *_TCS_GUIDE_SLOT, TCS_EPOCH)
         lines.append("\t".join(fields))
     return "\n".join(lines) + "\n"
 
 
+def _pm_str(v: float) -> str:
+    return "0.0" if v == 0 else f"{v:.6f}"
+
+
+def _pm_position(name: str, ra: float, dec: float, pms: dict) -> tuple:
+    """(ra, dec at 2000.0, PM RA in s of time/yr, PM Dec in "/yr) for a
+    catalogue line: the Gaia values when ``name`` has them, else the row's
+    own position with zero proper motion."""
+    pm = pms.get(name)
+    if pm:
+        return _gui_pm_fields(*pm)
+    return float(ra), float(dec), 0.0, 0.0
+
+
 LLAMAS_GUI_HEADER = ('Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec ("/yr),'
                      'Rot. angle,Rot. mode')
 LLAMAS_GUI_ROTATOR_MODE = "EQU"   # the manual's preferred mode (EQU or OFF)
+
+
+_PM_CACHE: dict = {}
+
+
+def default_proper_motions() -> dict:
+    """ref/standard_proper_motions.csv, loaded once ({} if missing)."""
+    import os
+    if "default" not in _PM_CACHE:
+        path = os.path.normpath(STANDARD_PM_PATH)
+        _PM_CACHE["default"] = (load_proper_motions(path)
+                                if os.path.exists(path) else {})
+    return _PM_CACHE["default"]
 
 
 def load_proper_motions(path: str) -> dict:
@@ -140,6 +188,23 @@ def load_proper_motions(path: str) -> dict:
                               float(r["epoch"]), float(r["pmra_arcsec_yr"]),
                               float(r["pmdec_arcsec_yr"]))
     return out
+
+
+def standard_position_at(name: str, year: float, pms: dict = None):
+    """(ra_deg, dec_deg) of a standard on the night, from its Gaia position
+    and proper motion; None if it is not in the proper-motion file. For the
+    human-readable tables: the catalogues carry epoch 2000 plus the motion
+    and let the TCS do this, but a person reading a table types what it
+    says, and some list positions are 20" stale (LTT1020)."""
+    import math
+    pm = (default_proper_motions() if pms is None else pms).get(name)
+    if pm is None:
+        return None
+    ra, dec, epoch, pmra, pmdec = pm
+    dt = float(year) - epoch
+    d = dec + pmdec * dt / 3600.0
+    r = ra + pmra * dt / 3600.0 / math.cos(math.radians(dec))
+    return r % 360.0, d
 
 
 def _gui_pm_fields(ra, dec, epoch, pmra, pmdec, to_epoch=2000.0):
@@ -158,40 +223,28 @@ def _gui_pm_fields(ra, dec, epoch, pmra, pmdec, to_epoch=2000.0):
     return ra0, dec0, pmra / cosd / 15.0, pmdec
 
 
-def llamas_gui_catalog(rows: list[dict], proper_motions: dict | None = None,
-                       extra_standards: bool = True) -> str:
+def llamas_gui_catalog(rows: list[dict],
+                       proper_motions: dict | None = None) -> str:
     """Catalogue for the LLAMAS GUI's Catalog tab ("Operating LLAMAS" v1.1.0):
     CSV ``Object,RA,Dec,Epoch,PM RA ("/yr),PM Dec ("/yr),Rot. angle,Rot. mode``,
     copied to /home/llamas-admin/images/catalogs on llamas1 (not uploaded to
     LCO). Rotator mode EQU, angle 0. Names as in the TCS catalogue; one line
-    per star. A name found in ``proper_motions`` gets its Gaia position
-    (carried to 2000.0) and proper motion; everything else PM 0. With
-    ``extra_standards`` the other stars in ``proper_motions`` (the planner's
-    bright standards, held in the plan but not in the site's timeline) are
-    appended so the observer can point at them."""
-    pms = proper_motions or {}
+    per star. A name found in ``proper_motions`` (default:
+    ref/standard_proper_motions.csv; pass {} for none) gets its Gaia
+    position (carried to 2000.0) and proper motion; everything else PM 0.
+    Pass the planner's bright standards in ``rows`` too (the site plan's
+    ``standards``): they hold time in the plan but are not timeline rows."""
+    pms = default_proper_motions() if proper_motions is None else proper_motions
     lines, seen = [LLAMAS_GUI_HEADER], set()
-
-    def add(name, ra, dec, pm=None):
-        if pm:
-            ra, dec, pmra_s, pmdec = _gui_pm_fields(*pm)
-        else:
-            pmra_s = pmdec = 0.0
-        lines.append(",".join((name, ra_hms(ra), dec_dms(dec), "2000",
-                               f"{pmra_s:.6f}", f"{pmdec:.6f}", "0.0",
-                               LLAMAS_GUI_ROTATOR_MODE)))
-
     for r in rows:
         name = catalog_name(r["name"])
         if name in seen:
             continue
         seen.add(name)
-        add(name, float(r["ra"]), float(r["dec"]), pms.get(name))
-    if extra_standards:
-        for name, pm in pms.items():
-            if name not in seen:
-                seen.add(name)
-                add(name, pm[0], pm[1], pm)
+        ra, dec, pm_ra, pm_dec = _pm_position(name, r["ra"], r["dec"], pms)
+        lines.append(",".join((name, ra_hms(ra), dec_dms(dec), "2000",
+                               f"{pm_ra:.6f}", f"{pm_dec:.6f}", "0.0",
+                               LLAMAS_GUI_ROTATOR_MODE)))
     return "\n".join(lines) + "\n"
 
 
@@ -216,15 +269,15 @@ def plan_sheet(rows: list[dict], date: str, instrument: str = "LLAMAS") -> str:
 
 
 def llamas_macro(rows: list[dict]) -> str:
-    """LLAMAS instrument macro — PROVISIONAL serializer.
+    """Readable per-target block: pointing and exposure sequence.
 
-    The real macro dialect is unknown (pending Rob Simcoe / LCO docs); this
-    emits a commented command block per target (pointing reference + the CR
-    triplet) so an operator can read it, and so swapping in the real command
-    grammar means rewriting ONLY this function.
+    LLAMAS has no macro language ("Operating LLAMAS" v1.1.0): targets go in
+    through the GUI's Catalog tab (llamas_gui_catalog) and are exposed from
+    the Observe tab. This is the human summary of the same sequence.
     """
-    lines = ["# LLAMAS macro — FORMAT PROVISIONAL pending Simcoe/LCO docs.",
-             "# One block per target: point, acquire, expose the CR triplet.",
+    lines = ["# LLAMAS per-target summary. LLAMAS has no macro language: load",
+             "# the catalogue CSV in the Catalog tab, Send to TCS, then Observe",
+             "# (Single, SLOW readout) with the sequence below.",
              ""]
     for i, r in enumerate(rows, 1):
         n = int(r.get("n_exp") or 1)
@@ -232,7 +285,7 @@ def llamas_macro(rows: list[dict]) -> str:
         lines += [
             f"# --- target {i}: {r['name']} ---",
             f"# pointing: {ra_hms(r['ra'])} {dec_dms(r['dec'])} (J2000)",
-            f"# LLAMAS: {n} x {sec}s — FORMAT PROVISIONAL pending Simcoe/LCO docs",
+            f"# LLAMAS: Single, SLOW, {n} x {sec}s",
             "",
         ]
     return "\n".join(lines)
@@ -464,7 +517,9 @@ def request_package(nights: list, meta: dict) -> str:
 
     L += [
         "\\section{Observing Catalog}",
-        f"See file called \\texttt{{{_tex_escape(meta['catalog_file'])}}}.",
+        f"See file called \\texttt{{{_tex_escape(meta['catalog_file'])}}}."
+        + (f" {_tex_escape(meta['catalog_note'])}" if meta.get("catalog_note")
+           else ""),
         "",
         "\\section{Finder Charts}",
         f"See folder called \\texttt{{{_tex_escape(meta.get('finders_dir', 'Finders'))}}}.",

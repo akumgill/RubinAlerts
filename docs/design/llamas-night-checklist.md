@@ -30,7 +30,7 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
 | Hand-paddle offset | <= 60" per move |
 | Disk | ~200 MB per raw frame; calibrations ~12 GB; need >= 25 GB at the start |
 | GUI cost of one 120-s frame | 2:42 setup + 120 s + 67 s readout = 5:49 (single field, slow) |
-| Plan overhead per visit | 7 min acquisition + 2 x 60 s extra readouts = 9 min (3 sub-exposures) |
+| Plan overhead per visit | 7 min acquisition + 2 x 67 s extra readouts = 9.2 min (3 sub-exposures); the plan charges the GUI's 67 s per read |
 
 ## Afternoon (Chile time)
 
@@ -58,7 +58,10 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
       in the Catalog tab and check every line parses. Format:
       `Object,RA,Dec,Epoch,PM RA,PM Dec,Rot. angle,Rot. mode`, rotator
       **EQU**. Standards carry Gaia proper motions (PM RA in seconds of time
-      per year, as the GUI's own example uses).
+      per year, as the GUI's own example uses). The file holds every
+      pointing of the night: the science targets, the WDFS legs and the
+      planner's three bright standards (CD-34d241 at evening twilight,
+      LTT1020 near 04:42 UT, HILT600 in morning twilight).
 - [ ] Afternoon calibrations: **not before 15:00 local, finished >= 30 min
       before sunset**; check in with LCO staff first. Calibrate tab, Load
       configuration file, `std_llamas_cal_sequence.csv` from
@@ -109,8 +112,11 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
    backup list rather than shortening every exposure.
 
 Standards: the WDFS legs are in the timeline at fixed airmass bins
-(1.0-1.2, 1.5-2.0). They are mandatory; take them even if a science target
-runs late. Above airmass ~1.74 the ADC no longer fully compensates.
+(1.0-1.2, 1.5-1.74). They are mandatory; take them even if a science target
+runs late. The top bin stops at 1.74 because the ADC compensates only down to
+35 deg elevation; the bright standards (1 x 60 s each) are in the timeline
+too. The planner's high-airmass bright standard aims at 1.7 for the same
+reason.
 
 Pause/Stop: "Pause expo" closes the shutter; Resume completes the requested
 time; Stop reads out (headers then carry REXPTIME requested, SEXPTIME shutter,
@@ -141,13 +147,16 @@ rest of the IFU may still be usable.
       MIT distributes via box.com within a few days. To copy it ourselves:
       `rsync` from `baade.observer@baade-obs.lco.cl` with the day's
       credentials. Each frame has a `*_mef_white.fits` quick-look copy.
-- [ ] Fill the target ledger so tomorrow's ranking knows what was observed
-      (reads the LLAMAS headers: SEXPTIME, MJD-OBS, RA-TARG, PRODCATG;
-      skips `*_white`/`*_diff` files):
+- [ ] Fill the target ledger so tomorrow's ranking knows what was observed.
+      Either the frames (reads the LLAMAS headers: SEXPTIME, MJD-OBS,
+      RA-TARG, PRODCATG; skips `*_white`/`*_diff` files) or, if the frames
+      have not arrived yet, the ObsLog CSV export (Filename, Object,
+      Req.expo.time, UTC, Readout; FAST rows count as acquisition, not
+      science):
 
 ```bash
 python -m orchestrator record-night --date 2026-12-15 \
-    --observations <dir of *_mef.fits> \
+    --observations <dir of *_mef.fits | the ObsLog .csv> \
     --candidates nights/dec15_replay/ut20261215/candidates.csv
 ```
 

@@ -34,7 +34,7 @@ def write_timeline(plan: ObsPlan, path: str) -> None:
         ev_str = plan.evening_twilight.datetime.strftime('%H:%M') if plan.evening_twilight else '??:??'
         lines.append(
             f"{idx} {s['name']} before {ev_str} "
-            f"spec: 2x30s V={s['vmag']:.2f} standard"
+            f"spec: 1x60s V={s['vmag']:.2f} standard"
         )
         idx += 1
 
@@ -54,7 +54,7 @@ def write_timeline(plan: ObsPlan, path: str) -> None:
             ts = s['time'].datetime.strftime('%H:%M')
             lines.append(
                 f"{idx} {s['name']} near {ts} "
-                f"spec: 2x30s V={s['vmag']:.2f} standard"
+                f"spec: 1x60s V={s['vmag']:.2f} standard"
             )
             idx += 1
             mid_i += 1
@@ -86,7 +86,7 @@ def write_timeline(plan: ObsPlan, path: str) -> None:
         end_str = last_end.datetime.strftime('%H:%M') if last_end else '??:??'
         lines.append(
             f"{idx} {s['name']} after {end_str} "
-            f"spec: 2x30s V={s['vmag']:.2f} standard"
+            f"spec: 1x60s V={s['vmag']:.2f} standard"
         )
         idx += 1
 
@@ -97,46 +97,50 @@ def write_timeline(plan: ObsPlan, path: str) -> None:
     logger.info("Wrote timeline: %s", path)
 
 
-def write_catalog(plan: ObsPlan, path: str) -> None:
-    """Write a Magellan TCS-format catalog file.
+def _catalog_rows(plan: ObsPlan) -> list:
+    """Pointings in observing order: start standard, scheduled targets,
+    mid-night standards, backups, end standard. Degrees throughout."""
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
 
-    Format: ref name RA Dec 2000.0 0.0 0.0 -62.5 HRZ ...
-    """
-    lines = []
-    idx = 1
+    def std_row(s):
+        c = SkyCoord(s['ra'], s['dec'], unit=(u.hourangle, u.deg))
+        return {'name': s['name'], 'ra': c.ra.deg, 'dec': c.dec.deg}
 
-    def _add_entry(name, ra_hms, dec_dms):
-        nonlocal idx
-        lines.append(
-            f"{idx} {name}\t{ra_hms}\t{dec_dms} 2000.0 0.0 0.0 -62.5 HRZ "
-            f"00:00:00.0   +00:00:00   2000.0   00:00:00.0   +00:00:00   2000.0"
-        )
-        idx += 1
-
-    # Standard at start
+    rows = []
     if plan.standards_start:
-        s = plan.standards_start
-        _add_entry(s['name'], s['ra'], s['dec'])
-
-    # Scheduled targets
-    for entry in plan.scheduled:
-        t = entry.target
-        _add_entry(t.name, t.ra_hms, t.dec_dms)
-
-    # Backup targets
-    for t in plan.backup:
-        _add_entry(t.name, t.ra_hms, t.dec_dms)
-
-    # Standard at end
+        rows.append(std_row(plan.standards_start))
+    rows += [{'name': e.target.name, 'ra': e.target.ra_deg,
+              'dec': e.target.dec_deg} for e in plan.scheduled]
+    rows += [std_row(s) for s in (plan.standards_mid or [])]
+    rows += [{'name': t.name, 'ra': t.ra_deg, 'dec': t.dec_deg}
+             for t in plan.backup]
     if plan.standards_end:
-        s = plan.standards_end
-        _add_entry(s['name'], s['ra'], s['dec'])
+        rows.append(std_row(plan.standards_end))
+    return rows
 
+
+def write_catalog(plan: ObsPlan, path: str, instrument: str = "LLAMAS") -> None:
+    """Write the Magellan TCS catalogue (LCO's 16-field format, via
+    obsfiles.tcs_catalog): rotator 0.0 EQU for LLAMAS, Gaia proper motions
+    for the standards, every star once."""
+    from .obsfiles import tcs_catalog
+    rows = _catalog_rows(plan)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, 'w') as f:
-        f.write('\n'.join(lines) + '\n')
+        f.write(tcs_catalog(rows, instrument=instrument))
+    logger.info("Wrote catalog: %s (%d entries)", path, len(rows))
 
-    logger.info("Wrote catalog: %s (%d entries)", path, idx - 1)
+
+def write_gui_catalog(plan: ObsPlan, path: str) -> None:
+    """Write the LLAMAS GUI's own catalogue CSV ("Operating LLAMAS" v1.1.0):
+    the file the observer copies to /home/llamas-admin/images/catalogs."""
+    from .obsfiles import llamas_gui_catalog
+    rows = _catalog_rows(plan)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as f:
+        f.write(llamas_gui_catalog(rows))
+    logger.info("Wrote LLAMAS GUI catalog: %s", path)
 
 
 def _phase_breakdown_str(ledger, target) -> str:

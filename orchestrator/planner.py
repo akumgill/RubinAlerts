@@ -853,9 +853,13 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         # mid-night standard) pushed a short-window leg off the end of its
         # window although the slot before the conflict was free — the Dec 15
         # dry run lost WDFS0956-38's whole high-airmass leg that way.
+        # 1 s tolerance: Time arithmetic leaves (win_end - dur) + dur a few
+        # picoseconds past win_end, which used to reject the window-edge slot.
+        eps = 1 * u.s
+
         def _free(s0):
-            return (s0 >= win_start and s0 + dur <= win_end
-                    and not any(s0 < be and s0 + dur > bs
+            return (s0 >= win_start - eps and s0 + dur <= win_end + eps
+                    and not any(s0 < be - eps and s0 + dur > bs + eps
                                 for (bs, be) in reserved_blocks))
         preferred = start
         cands = [preferred, win_start, win_end - dur]

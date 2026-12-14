@@ -82,6 +82,8 @@ def catalog_text(dash: dict) -> str:
     """
     plan = dash.get("plan", {})
     inst = plan.get("instrument", "LLAMAS")
+    if str(inst).upper() == "LLAMAS":
+        return llamas_catalog_csv(dash)
     rot = "HRZ"  # horizon rotator; LDSS3 slit PA is set per-target at the console
     lines = [
         f"# MAGNETS {inst} catalog — {plan.get('date','')}  moon={plan.get('moon','')}",
@@ -98,6 +100,21 @@ def catalog_text(dash: dict) -> str:
             f"2000.0 0.0 0.0 {rot}"
         )
     return "\n".join(lines) + "\n"
+
+
+def llamas_catalog_csv(dash: dict) -> str:
+    """The LLAMAS GUI's own catalogue ("Operating LLAMAS" v1.1.0): scheduled
+    targets plus the planner's bright standards, rotator EQU, Gaia proper
+    motions for the standards. Copy it to /home/llamas-admin/images/catalogs
+    on llamas1 and load it in the Catalog tab."""
+    from orchestrator.obsfiles import llamas_gui_catalog
+    plan = dash.get("plan", {})
+    rows = [{"name": e["target"], "ra": e["ra"], "dec": e["dec"]}
+            for e in plan.get("timeline", [])
+            if e.get("ra") is not None and e.get("dec") is not None]
+    rows += [{"name": s["name"], "ra": s["ra"], "dec": s["dec"]}
+             for s in plan.get("standards", []) or []]
+    return llamas_gui_catalog(rows)
 
 
 # ---------------------------------------------------------------------------

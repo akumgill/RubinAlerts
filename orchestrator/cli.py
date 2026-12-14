@@ -21,7 +21,8 @@ from .normalize import (
     load_targets_csv, load_from_rubinalerts, estimate_llamas_exposure,
 )
 from .planner import calculate_twilight, compute_observability, create_schedule
-from .output import write_timeline, write_catalog, write_summary
+from .output import (write_timeline, write_catalog, write_gui_catalog,
+                     write_summary)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ def cmd_plan(args):
     date_tag = args.date.replace('-', '')
     write_timeline(plan, str(out_dir / f'LLAMAS_{date_tag}_timeline.txt'))
     write_catalog(plan, str(out_dir / f'LLAMAS_{date_tag}_catalog.txt'))
+    write_gui_catalog(plan, str(out_dir / f'LLAMAS_{date_tag}_llamas.csv'))
     write_summary(plan, str(out_dir / f'LLAMAS_{date_tag}_summary.txt'))
 
     _print_plan(plan, args.date, args.moon, args.output_dir)
@@ -508,8 +510,9 @@ def main():
                            help='Night (evening date) YYYY-MM-DD, as planned')
     rn_parser.add_argument('--observations', required=True,
                            help='FITS directory, site export JSON (GET '
-                                '/v1/observations?night=... saved to a file) '
-                                'or CSV log (utc_start, mjd, ra, dec, '
+                                '/v1/observations?night=... saved to a file), '
+                                "the LLAMAS GUI's ObsLog CSV export, or a CSV "
+                                'log (utc_start, mjd, ra, dec, '
                                 'object_name_raw, exptime_s, filename)')
     rn_parser.add_argument('--candidates', required=True, nargs='+',
                            help='candidates.csv the night was planned from '

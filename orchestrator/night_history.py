@@ -9,7 +9,7 @@ never executed (weather) never counts.
 A night gets into the history after it is observed:
 
     python -m orchestrator record-night --date 2026-12-15 \\
-        --observations <FITS dir | site export .json | log .csv> \\
+        --observations <FITS dir | site export .json | LLAMAS ObsLog .csv> \\
         --candidates nights/<run>/candidates.csv
 
 The site export is the response of ``GET /v1/observations?night=YYYY-MM-DD``
@@ -115,8 +115,80 @@ def load_observation_records(path: str) -> list:
         return [dict(r) for r in data]
     df = pd.read_csv(p)
     df.columns = [c.strip() for c in df.columns]
+    if {'Filename', 'Object', 'UTC'} <= set(df.columns):
+        return llamas_obslog_records(df)
     return [{k: (None if (isinstance(v, float) and not math.isfinite(v)) else v)
              for k, v in r.items()} for r in df.to_dict('records')]
+
+
+# The LLAMAS GUI's end-of-night ObsLog export ("Operating LLAMAS" v1.1.0,
+# Generating, updating and commenting observing logs):
+#   Filename,Object,Req.expo.time,UTC,Airmass,Readout,Comment (max. 45 chars)
+#   /home/llamas-admin/images/20260224_25/LLAMAS_2026-02-24_02-51-19.7_SCI22_mef_white.fits,
+#   sky,600.0,02:40:15,1.355,SLOW,sky background
+_LLAMAS_FILE_RE = re.compile(
+    r'LLAMAS_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})(?:\.\d+)?')
+_LLAMAS_NIGHT_DIR_RE = re.compile(r'(\d{8})_\d{2}')
+_LLAMAS_DERIVED_RE = re.compile(r'_(white|diff)(\.fits(?:\.gz)?)$', re.I)
+
+
+def llamas_obslog_records(df: pd.DataFrame) -> list:
+    """Canonical records from the LLAMAS ObsLog CSV export.
+
+    The export has no coordinates, so association is by name: the catalogue
+    names (TNS name without its space, Rubin diaObjectId, standard name)
+    match candidates.csv. Exposure is the REQUESTED time; an exposure stopped
+    early is overstated (the FITS headers' SEXPTIME are exact, so use the
+    FITS directory when you have it). Quick-look copies (``*_white``) of one
+    exposure collapse into it; difference images are dropped; FAST-readout
+    frames are centering and quick looks (manual: SLOW for science), so they
+    are marked acquisition and not charged. UTC is the start time; its date
+    comes from the file name (write time, rolled back a day when the start
+    was before UT midnight) or, failing that, the night directory
+    (noon-to-noon local; at LCO local noon is 15-16 UT)."""
+    from datetime import datetime, timedelta
+    recs = []
+    for r in df.to_dict('records'):
+        fn = _id_str(r.get('Filename'))
+        base = os.path.basename(fn)
+        if re.search(r'_diff\.fits', base, re.I):
+            continue
+        utc = _id_str(r.get('UTC'))[:8]
+        start = None
+        m = _LLAMAS_FILE_RE.search(base)
+        try:
+            if m and utc:
+                write = datetime.strptime(
+                    f"{m.group(1)} {m.group(2)}:{m.group(3)}:{m.group(4)}",
+                    "%Y-%m-%d %H:%M:%S")
+                st = datetime.strptime(f"{m.group(1)} {utc}", "%Y-%m-%d %H:%M:%S")
+                if st > write + timedelta(minutes=5):
+                    st -= timedelta(days=1)
+                start = st.isoformat()
+            elif utc:
+                d = _LLAMAS_NIGHT_DIR_RE.search(fn)
+                if d:
+                    day = datetime.strptime(d.group(1), "%Y%m%d")
+                    st = datetime.strptime(f"{day:%Y-%m-%d} {utc}", "%Y-%m-%d %H:%M:%S")
+                    if st.hour < 15:
+                        st += timedelta(days=1)
+                    start = st.isoformat()
+        except ValueError:
+            start = None
+        readout = _id_str(r.get('Readout')).upper()
+        comment = next((_id_str(v) for k, v in r.items()
+                        if str(k).startswith('Comment')), '')
+        recs.append({
+            'filename': _LLAMAS_DERIVED_RE.sub(r'\2', base),
+            'object_name_raw': _id_str(r.get('Object')),
+            'exptime_s': _num(r.get('Req.expo.time')),
+            'utc_start': start,
+            'airmass': _num(r.get('Airmass')),
+            'readout': readout,
+            'imagetyp': 'acquisition' if readout == 'FAST' else 'science',
+            'comment': comment,
+        })
+    return recs
 
 
 def _record_mjd(rec) -> float:
@@ -172,7 +244,13 @@ def load_candidate_table(paths) -> pd.DataFrame:
         paths = [paths]
     frames = []
     for p in paths:
-        df = pd.read_csv(p)
+        # identifiers as text: an 18-digit Rubin diaObjectId parsed as a float
+        # (the column has NaN on ZTF rows) loses its last digits, and the
+        # ObsLog export can only be associated by name
+        head = pd.read_csv(p, nrows=0).columns
+        df = pd.read_csv(p, dtype={c: str for c in head
+                                   if c.strip().lower() in
+                                   ('object_id', 'name') + _ALIAS_COLS})
         df.columns = [c.strip().lower() for c in df.columns]
         if 'ra' not in df.columns or 'dec' not in df.columns:
             raise ValueError(f"{p}: candidate table needs ra and dec columns")

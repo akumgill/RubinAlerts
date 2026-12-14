@@ -120,7 +120,8 @@ def test_mandatory_takes_the_free_slot_before_a_conflict(monkeypatch):
     earlier reservation must take the free slot BEFORE the conflict when
     sliding past it would leave its window. (Dec 15 dry run: the planner's
     own mid-night standard sat mid-window and WDFS0956-38's whole
-    high-airmass leg was dropped.)"""
+    high-airmass leg was dropped.) The blocker has the narrower window, so
+    least-slack ordering reserves it first."""
     import orchestrator.planner as planner_mod
     monkeypatch.setattr(planner_mod, '_get_airmass',
                         lambda coord, time, location: 1.1)
@@ -129,7 +130,10 @@ def test_mandatory_takes_the_free_slot_before_a_conflict(monkeypatch):
 
     blocker = _windowed_target('BLOCKER', 20.0, -29.0, evening, morning,
                                exp_min=20.0, mandatory=True)
-    blocker.transit_time = t0                      # reserved first, at t0
+    blocker.transit_time = t0
+    blocker.window_start = t0 - 20 * u.minute
+    blocker.window_end = t0 + 20 * u.minute
+    blocker.window_hours = 40 / 60.0
     short = _windowed_target('SHORT', 24.0, -29.0, evening, morning,
                              exp_min=20.0, mandatory=True)
     short.window_start = t0 - 45 * u.minute
@@ -142,8 +146,30 @@ def test_mandatory_takes_the_free_slot_before_a_conflict(monkeypatch):
     assert plan.unschedulable_mandatory == []
     e = next(e for e in plan.scheduled if e.target.name == 'SHORT')
     b = next(e for e in plan.scheduled if e.target.name == 'BLOCKER')
-    assert e.end <= b.start                         # placed before the blocker
-    assert e.start >= short.window_start
+    assert e.end <= b.start + 1 * u.s              # placed before the blocker
+    assert e.start >= short.window_start - 1 * u.s
+
+
+def test_mandatory_fits_exactly_at_its_window_end(monkeypatch):
+    """A block whose preferred slot is clamped to the window end is free:
+    Time arithmetic used to put (end - dur) + dur picoseconds past the end,
+    so the slot was refused and the block fell back to the window START,
+    an hour from its best airmass."""
+    import orchestrator.planner as planner_mod
+    monkeypatch.setattr(planner_mod, '_get_airmass',
+                        lambda coord, time, location: 1.1)
+    evening, morning = calculate_twilight(DATE)
+    t0 = evening + 3 * u.hour
+    short = _windowed_target('SHORT', 24.0, -29.0, evening, morning,
+                             exp_min=20.0, mandatory=True)
+    short.window_start = t0 - 45 * u.minute
+    short.window_end = t0 + 30 * u.minute
+    short.window_hours = 1.25
+    short.transit_time = short.window_end
+    plan = create_schedule([short], evening, morning, moon_phase='dark')
+    (e,) = [e for e in plan.scheduled if e.target.name == 'SHORT']
+    assert e.end <= short.window_end + 1 * u.s
+    assert e.start > short.window_start + 20 * u.minute   # not pushed to the start
 
 
 def test_warmup_is_reserved_first_at_the_window_start(monkeypatch):

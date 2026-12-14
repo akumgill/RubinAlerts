@@ -506,7 +506,40 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   in come akwg, akfw, akmk, akgi, akzy. amdy 21, 171264332324667429 12; the
   two AGN-like objects fall to 67/68. akzd (19) and allh (24) stay in despite
   x1 = 5. Selection page shows w_host and w_cuts in the P breakdown. Suite:
-  577 passed. Not staged, not committed, not pushed.
+  577 passed.
+- **Dec 14 batch shipped (d97a4a2, pushed; Render up 08:18 UT).** Akum's go-ahead.
+  Local site restaged from nights/dec15_cuts (--top 25, WDFS0238-36/0956-38):
+  19 visits, 15 SNe incl. the alag warm-up, 6.31 h, no warnings. Versus the
+  package plan: amdy and amjw out; akfw (03:12), akgi (04:09, fills the old
+  gap) and 171303963715960857 (07:18, amdy's slot) in; amnp moves to 05:09.
+  Railed fits akzd and allh stay scheduled. Restaging does not remove entries
+  that fell out of the top 25 (local: withdrew the five by hand; prod is
+  wiped by the push, so no issue there). New package with 17 finders and run
+  sheet (notes: nights/dec15_cuts_stage/notes.yaml; akfw, akgi and
+  171303963715960857 noted from candidates.csv, not visually vetted):
+  nights/dec15_package_cuts. Selection page uploaded locally from
+  dec15_cuts (189 candidates). Prod needs Akum's restage + selection upload.
+  Plan doc still describes the package_final plan. Fink note drafted for Akum
+  to send.
+- **Prod plan preview was a 500 since b3f826a (fixed).** Akum restaged prod
+  from dec15_cuts (26/26 science, 4/4 WDFS legs, selection page 189), then
+  run_sheet.py got HTTP 500 from /v1/plan/preview. Cause: the Shorten-to
+  lookup did `from core.snr_etc import ...` unguarded, and core/__init__.py
+  eagerly imported alert_aggregator, which needs utils/ (not in the Docker
+  image). Every other core import on prod was already failing silently into
+  a fallback. Fix: core/__init__.py loads its package-level names lazily
+  (nothing imports them); the Shorten-to call is guarded too.
+  tests/orchestrator/test_container_imports.py rebuilds the image's folders
+  from the Dockerfile COPY lines and imports core.snr_etc and api.app there
+  (fails on the old code with the prod error). Replica check (py3.12 venv
+  with only requirements-api.txt + the copied folders, fresh DB, same
+  staging): plan identical to local line for line (19 visits, 6.31 h,
+  shorten_to, standards); backups same set, amdy's order differs only by
+  queue id. Side effect: on prod the ETC endpoint and RANKING_PROFILES now
+  import (they used to fall back); the Dec 15 plan is unchanged by it.
+  Also: `conda run` prints the expanded command on failure, so a failing
+  prod command shows the API key in the terminal. Use `conda activate` +
+  python for key-bearing commands.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

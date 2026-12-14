@@ -366,12 +366,17 @@ def preview_plan(service, date: str, moon: str = None,
         never shortened) or None (a standard, or another instrument)."""
         if instrument != "LLAMAS" or "@am" in (tgt.name or ""):
             return None
-        from core.snr_etc import shorten_exposure
-        kind = ("warm-up" if "warmup" in (getattr(tgt, "keywords", None) or [])
-                else "science")
-        # the plan's rounded magnitude, as the run sheet reads it
-        mag = round(tgt.mag, 1) if math.isfinite(tgt.mag) else None
-        return shorten_exposure(kind, mag, e.n_exp, e.exp_sec)[0]
+        try:
+            from core.snr_etc import shorten_exposure
+            kind = ("warm-up"
+                    if "warmup" in (getattr(tgt, "keywords", None) or [])
+                    else "science")
+            # the plan's rounded magnitude, as the run sheet reads it
+            mag = round(tgt.mag, 1) if math.isfinite(tgt.mag) else None
+            return shorten_exposure(kind, mag, e.n_exp, e.exp_sec)[0]
+        except Exception as exc:  # a display column must not sink the plan
+            logger.warning("shorten_to unavailable for %s: %s", tgt.name, exc)
+            return None
 
     timeline = []
     for e in plan.scheduled:

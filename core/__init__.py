@@ -1,29 +1,32 @@
-"""Core alert aggregation and management."""
+"""Core alert aggregation and management.
 
-from .alert_aggregator import AlertAggregator
-from .peak_fitting import (
-    PeakFitter,
-    villar_flux,
-    villar_peak_from_params,
-    extract_villar_peaks,
-)
-from .magellan_planning import (
-    compute_merit,
-    filter_observable_targets,
-    write_magellan_catalog,
-    optimize_observing_sequence,
-)
-from .report import ReportGenerator
+The package-level names below load on first use, not at import. Importing a
+light submodule (``core.snr_etc``, ``core.funnel``) must not drag in
+``alert_aggregator`` and the rest: those need ``utils/`` and pipeline-only
+packages that the API container (Dockerfile) does not ship, and an eager
+import here made every ``from core.<x> import ...`` fail on prod.
+"""
 
-__all__ = [
-    'AlertAggregator',
-    'PeakFitter',
-    'villar_flux',
-    'villar_peak_from_params',
-    'extract_villar_peaks',
-    'compute_merit',
-    'filter_observable_targets',
-    'write_magellan_catalog',
-    'optimize_observing_sequence',
-    'ReportGenerator',
-]
+import importlib
+
+_LAZY = {
+    'AlertAggregator': 'alert_aggregator',
+    'PeakFitter': 'peak_fitting',
+    'villar_flux': 'peak_fitting',
+    'villar_peak_from_params': 'peak_fitting',
+    'extract_villar_peaks': 'peak_fitting',
+    'compute_merit': 'magellan_planning',
+    'filter_observable_targets': 'magellan_planning',
+    'write_magellan_catalog': 'magellan_planning',
+    'optimize_observing_sequence': 'magellan_planning',
+    'ReportGenerator': 'report',
+}
+
+__all__ = list(_LAZY)
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        module = importlib.import_module(f'.{_LAZY[name]}', __name__)
+        return getattr(module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

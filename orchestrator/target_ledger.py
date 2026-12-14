@@ -16,6 +16,12 @@ The ledger feeds two scheduling decisions:
   scheduled only for the time it still needs.
 
 State persists as JSON, mirroring ``TimeAccountant``'s load/_persist pattern.
+
+Two files in practice (2026-12): the cross-night history of OBSERVED time
+(``config.default_target_ledger_path()``, written by ``record_night`` via
+``python -m orchestrator record-night``), and each plan's own copy in its
+output dir, which adds that night's projected 'schedule' charges. See
+orchestrator/night_history.py.
 """
 
 import json
@@ -26,8 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from astropy.coordinates import SkyCoord
-import astropy.units as u
+import numpy as np
 
 from .models import Target
 
@@ -194,18 +199,43 @@ class TargetLedger:
 
         Returns the closest entry within ``match_radius_arcsec`` or None.
         """
-        coord = SkyCoord(ra=target.ra_deg * u.deg, dec=target.dec_deg * u.deg)
-        best = None
-        best_sep = self.match_radius_arcsec
-        for ent in self.entries.values():
-            ent_coord = SkyCoord(ra=ent.ra_deg * u.deg, dec=ent.dec_deg * u.deg)
-            sep = coord.separation(ent_coord).arcsec
-            if sep <= best_sep:
-                best_sep = sep
-                best = ent
-        return best
+        if not self.entries:
+            return None
+        try:
+            ra0, dec0 = float(target.ra_deg), float(target.dec_deg)
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(ra0) and math.isfinite(dec0)):
+            return None
+        ents = list(self.entries.values())
+        ra = np.radians([e.ra_deg for e in ents])
+        dec = np.radians([e.dec_deg for e in ents])
+        r0, d0 = math.radians(ra0), math.radians(dec0)
+        # Haversine separation, vectorised over every entry.
+        h = (np.sin((dec - d0) / 2) ** 2
+             + np.cos(dec) * math.cos(d0) * np.sin((ra - r0) / 2) ** 2)
+        sep = np.degrees(2 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))) * 3600.0
+        sep = np.where(np.isfinite(sep), sep, np.inf)
+        i = int(np.argmin(sep))
+        return ents[i] if sep[i] <= self.match_radius_arcsec else None
 
-    def get_or_create(self, target: Target) -> TargetLedgerEntry:
+    def lookup(self, target: Target, aliases=()) -> Optional[TargetLedgerEntry]:
+        """The entry for ``target``: by position first, then by name.
+
+        The name fallback (target name or any of ``aliases``: diaObjectId,
+        ztf_oid, TNS name) catches the same object whose catalogue position
+        moved by more than ``match_radius_arcsec`` between nights.
+        """
+        ent = self._find_entry(target)
+        if ent is not None:
+            return ent
+        for name in (target.name, *aliases):
+            ent = self.find_by_name(name)
+            if ent is not None:
+                return ent
+        return None
+
+    def get_or_create(self, target: Target, aliases=()) -> TargetLedgerEntry:
         """Find the entry for this target by coordinate, or create one.
 
         On a coordinate match with a previously-unseen name, the name is added
@@ -213,7 +243,7 @@ class TargetLedger:
         if the new name looks like a TNS/IAU designation.
         """
         new_name = self._normalize_name(target.name)
-        ent = self._find_entry(target)
+        ent = self.lookup(target, aliases)
 
         if ent is None:
             key = self._coord_key(target.ra_deg, target.dec_deg)
@@ -252,7 +282,7 @@ class TargetLedger:
         ``phase`` given -> seconds in that bucket only (0.0 if absent); None ->
         the SUM across all buckets (the prior scalar behaviour).
         """
-        ent = self._find_entry(target)
+        ent = self.lookup(target)
         if ent is None:
             return 0.0
         if phase is None:
@@ -361,8 +391,8 @@ class TargetLedger:
                   date: str, phase=None) -> float:
         """Adjust cumulative so the date's total matches ``actual_seconds``.
 
-        Computes the delta versus all prior schedule+reconcile charges for
-        that date, applies it, logs a 'reconcile' entry, and persists. Returns
+        Computes the delta versus all prior charges for that date (schedule,
+        reconcile or observed), applies it, logs a 'reconcile' entry, and persists. Returns
         the delta (0.0 if no change was needed).
 
         ``phase`` selects which bucket the true-up adjusts (None -> the 'all'
@@ -373,7 +403,7 @@ class TargetLedger:
         bucket = phase or 'all'
         prior = sum(e['seconds'] for e in ent.charge_log
                     if e['date'] == date
-                    and e['type'] in ('schedule', 'reconcile')
+                    and e['type'] in ('schedule', 'reconcile', 'observed')
                     and (phase is None or e.get('phase', 'all') == bucket))
         delta = actual_seconds - prior
         if abs(delta) < 0.1:
@@ -395,6 +425,105 @@ class TargetLedger:
                     ent.canonical_name, date, delta, prior, actual_seconds)
         self._persist()
         return delta
+
+    # ------------------------------------------------------------------
+    # Observed time: the cross-night record
+    # ------------------------------------------------------------------
+
+    def find_by_name(self, name: str) -> Optional[TargetLedgerEntry]:
+        """Entry whose canonical name or any alias matches ``name``."""
+        n = self._normalize_name(str(name if name is not None else ''))
+        if not n or n.lower() in ('nan', 'none'):
+            return None
+        for ent in self.entries.values():
+            if n == ent.canonical_name or n in ent.aliases:
+                return ent
+        return None
+
+    def drop_charges(self, date: str, types=None, persist: bool = True) -> int:
+        """Remove the charges logged on ``date`` (only these ``types`` if
+        given), taking their seconds back out of the phase buckets. Entries
+        left with no charges are removed. Returns the number removed."""
+        n = 0
+        for key in list(self.entries):
+            ent = self.entries[key]
+            keep = []
+            for c in ent.charge_log:
+                if c.get('date') == date and (types is None
+                                              or c.get('type') in types):
+                    b = c.get('phase') or 'all'
+                    left = (ent.cumulative_seconds_by_phase.get(b, 0.0)
+                            - (c.get('seconds') or 0.0))
+                    if left > 0.5:
+                        ent.cumulative_seconds_by_phase[b] = left
+                    else:
+                        ent.cumulative_seconds_by_phase.pop(b, None)
+                    n += 1
+                else:
+                    keep.append(c)
+            ent.charge_log = keep
+            if not any(c.get('date') == date for c in keep):
+                if date in ent.nights_observed:
+                    ent.nights_observed.remove(date)
+                ent.required_seconds_history = [
+                    r for r in ent.required_seconds_history
+                    if r.get('date') != date]
+            if not ent.charge_log:
+                del self.entries[key]
+        if persist and n:
+            self._persist()
+        return n
+
+    def record_night(self, date: str, observations: list) -> float:
+        """Replace ``date``'s record with what was actually observed.
+
+        ``observations``: dicts with ``target`` (Target at its catalogue
+        position), ``seconds``, and optional ``phase``, ``program``, ``mag``,
+        ``redshift``, ``mjd`` and ``aliases``. Every charge already logged on
+        ``date`` (schedule, reconcile or observed) is dropped first, so
+        recording a night twice gives the same ledger. Returns the seconds
+        recorded.
+        """
+        self.drop_charges(date, persist=False)
+        total = 0.0
+        for ob in observations:
+            aliases = [self._normalize_name(str(a))
+                       for a in ob.get('aliases') or [] if a is not None]
+            aliases = [a for a in aliases if a and a.lower() not in ('nan', 'none')]
+            ent = self.get_or_create(ob['target'], aliases)
+            for a in aliases:
+                if a not in ent.aliases:
+                    ent.aliases.append(a)
+            bucket = ob.get('phase') or 'all'
+            secs = float(ob['seconds'])
+            ent.cumulative_seconds_by_phase[bucket] = \
+                ent.cumulative_seconds_by_phase.get(bucket, 0.0) + secs
+            program = ob.get('program')
+            if program and program not in ent.programs:
+                ent.programs.append(program)
+            mag, z = ob.get('mag'), ob.get('redshift')
+            ent.required_seconds_history.append({
+                'date': date, 'required_s': None,
+                'mag': mag if mag is not None and mag == mag else None,
+                'redshift': z if z is not None and z == z else None,
+            })
+            if date not in ent.nights_observed:
+                ent.nights_observed.append(date)
+            mjd = ob.get('mjd')
+            ent.charge_log.append({
+                'date': date,
+                'seconds': round(secs, 1),
+                'phase': bucket,
+                'program': program,
+                'type': 'observed',
+                'mjd': mjd if mjd is not None and mjd == mjd else None,
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+            })
+            total += secs
+        logger.info("Recorded %s: %d target-phase charges, %.1f min observed",
+                    date, len(observations), total / 60.0)
+        self._persist()
+        return total
 
     # ------------------------------------------------------------------
     # Reporting

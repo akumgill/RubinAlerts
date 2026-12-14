@@ -540,11 +540,24 @@ def load_from_rubinalerts(path: str, max_targets: int = 30,
     # Sort by ranking merit descending, limit to max_targets
     if merit_col in df.columns:
         df = df.sort_values('_rank_merit', ascending=False)
+    # Targets the cross-night ledger already satisfies in tonight's phase
+    # bucket (run_tonight's ledger_satisfied) go below the cut: run_nightly
+    # would exclude them anyway, so they must not take top-N slots.
+    done = pd.Series(False, index=df.index)
+    if 'ledger_satisfied' in df.columns:
+        done = df['ledger_satisfied'].astype(str).str.strip().str.lower().isin(
+            ('true', '1', '1.0'))
+        df = pd.concat([df[~done], df[done]])
     from core import funnel
+    cut = df.iloc[max_targets:]
+    cut_done = done.reindex(cut.index).fillna(False).astype(bool)
+    drops = {'merit <= 0 or no coordinates': all_rows[~mask],
+             f'ranked below {max_targets}': cut[~cut_done]}
+    if cut_done.any():
+        drops['already observed (ledger satisfied)'] = cut[cut_done]
     funnel.record(f'orchestrator: load top {max_targets} (finite RA/Dec, merit > 0)',
                   df.head(max_targets), inp=all_rows, chain='orchestrator',
-                  drops={'merit <= 0 or no coordinates': all_rows[~mask],
-                         f'ranked below {max_targets}': df.iloc[max_targets:]})
+                  drops=drops)
     df = df.head(max_targets)
 
     # Resolve name column

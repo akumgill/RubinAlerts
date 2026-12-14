@@ -121,7 +121,8 @@ def run_nightly(date: str,
                 config: LLAMASConfig = None,
                 target_ledger_path: str = None,
                 nights_path: str = None,
-                night_length: str = 'full') -> ObsPlan:
+                night_length: str = 'full',
+                history_ledger_path: str = None) -> ObsPlan:
     """Full nightly run: load candidates, apply budgets, generate plan.
 
     Parameters
@@ -146,6 +147,14 @@ def run_nightly(date: str,
         ``<output_dir>/target_ledger.json``. Tracks cumulative integration per
         target across nights so already-sufficient targets are excluded and
         partially-observed ones are scheduled only for their remaining time.
+    history_ledger_path : str, optional
+        The persistent cross-night ledger of OBSERVED time
+        (config.default_target_ledger_path(); written by
+        ``python -m orchestrator record-night``). When given, the ledger is
+        read from it and tonight's projected charges go only to
+        ``target_ledger_path``, so the history is never charged for a plan
+        (re-planning a night is idempotent; a weathered-out plan counts
+        nothing). None keeps the old single-file behaviour.
     nights_path : str, optional
         Path to the observing-nights CSV (date, primary_program). When given,
         only tonight's primary program's must-see (override) targets are
@@ -182,7 +191,22 @@ def run_nightly(date: str,
 
     if target_ledger_path is None:
         target_ledger_path = str(Path(output_dir) / 'target_ledger.json')
-    ledger = TargetLedger.load(target_ledger_path)
+    if history_ledger_path and (Path(history_ledger_path).resolve()
+                                == Path(target_ledger_path).resolve()):
+        logger.warning("History ledger and per-run ledger are the same file "
+                       "(%s); tonight's plan will be charged to it",
+                       history_ledger_path)
+        history_ledger_path = None
+    if history_ledger_path:
+        # Read what was observed on earlier nights; write tonight's
+        # projection to this run's own copy.
+        ledger = TargetLedger.load(history_ledger_path)
+        ledger.state_path = target_ledger_path
+        logger.info("Target history: %s (%d targets); tonight's plan "
+                    "charges go to %s", history_ledger_path,
+                    len(ledger.entries), target_ledger_path)
+    else:
+        ledger = TargetLedger.load(target_ledger_path)
 
     # 2. Load targets
     if from_rubinalerts:

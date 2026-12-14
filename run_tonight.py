@@ -53,8 +53,9 @@ from core.magellan_planning import (
     compute_merit, compute_merit_breakdown, filter_observable_targets,
     radec_to_sexagesimal, EXOTIC_PROFILE,
     compute_score_breakdown, ledger_redshift_counts,
+    moon_phase_from_illumination,
 )
-from config import SCORE_CONFIG
+from config import SCORE_CONFIG, default_target_ledger_path
 from core.ddf_fields import DDF_FIELDS, is_in_ddf, max_possible_brokers
 from core import funnel
 from core.fink_breaker import (
@@ -3547,6 +3548,13 @@ def main():
     parser.add_argument('--no-orchestrate', action='store_true',
                         help='Stop after candidates.csv; do not generate the '
                              'LLAMAS observing plan')
+    parser.add_argument('--target-ledger', default=None,
+                        help='Cross-night ledger of OBSERVED time (default: '
+                             'nights/target_ledger.json; '
+                             'RUBINALERTS_TARGET_LEDGER overrides; "none" to '
+                             'ignore history). Annotates candidates.csv, feeds '
+                             'V(z) and the orchestrator; written only by '
+                             '`python -m orchestrator record-night`.')
     parser.add_argument('--rank-alpha', type=float, default=0.5,
                         help='Merit-per-hour exponent: ranking orders by '
                              'merit x (45min/exposure)^alpha — value density. '
@@ -3572,6 +3580,9 @@ def main():
 
     args = parser.parse_args()
     mjd_now = args.mjd
+    tl = (args.target_ledger or '').strip()
+    history_ledger = ('' if tl.lower() == 'none'
+                      else tl or default_target_ledger_path())
 
     # Compute date strings
     ut_stamp = mjd_to_utdate(mjd_now)
@@ -4015,7 +4026,8 @@ def main():
             z_score = pd.to_numeric(
                 summary['z_best'] if 'z_best' in summary.columns
                 else summary.get('redshift'), errors='coerce')
-            ledger_counts = ledger_redshift_counts(SCORE_CONFIG.ledger_path)
+            # '' (history off) -> prior-only bins.
+            ledger_counts = ledger_redshift_counts(history_ledger)
             # E factor (stamped #4): ONE LST computation for the night, then
             # a vectorized hour-angle map per target. None -> E stays neutral.
             from core.magellan_planning import evening_twilight_lst_hours
@@ -4053,6 +4065,34 @@ def main():
         summary = summary.sort_values(sort_col, ascending=False,
                                       na_position='last').reset_index(drop=True)
 
+    # --- Step 6c: cross-night history from the target ledger ---
+    # Per candidate: epochs observed, last observation, minutes per phase
+    # bucket, and the orchestrator's own exclusion test (enough time already
+    # in tonight's phase bucket). Satisfied rows move below the rest, the
+    # same policy run_nightly applies; scores are not changed.
+    moon_illum = (summary['moon_illumination'].iloc[0]
+                  if 'moon_illumination' in summary.columns and len(summary)
+                  else np.nan)
+    moon_phase = args.moon_phase or moon_phase_from_illumination(moon_illum)
+    if history_ledger and len(summary) > 0:
+        try:
+            from orchestrator.target_ledger import TargetLedger
+            from orchestrator.night_history import annotate_candidates
+            summary = annotate_candidates(summary,
+                                          TargetLedger.load(history_ledger),
+                                          night_mjd=mjd_now,
+                                          moon_phase=moon_phase)
+            done = summary['ledger_satisfied'].astype(bool)
+            summary = pd.concat([summary[~done], summary[done]],
+                                ignore_index=True)
+            logger.info("Target history %s: %d candidates observed before, "
+                        "%d satisfied in tonight's phase bucket (moved last)",
+                        history_ledger,
+                        int((summary['ledger_n_epochs'] > 0).sum()),
+                        int(done.sum()))
+        except Exception as e:
+            logger.warning("Target history annotation failed: %s", e)
+
     # --- Step 7: Generate light curve plots ---
     plot_paths = generate_light_curve_plots(fit_results, lc_dir, summary)
 
@@ -4072,12 +4112,6 @@ def main():
     if not args.no_orchestrate and len(summary) > 0:
         try:
             from orchestrator.run_nightly import run_nightly as orch_run_nightly
-            moon_illum = (summary['moon_illumination'].iloc[0]
-                          if 'moon_illumination' in summary.columns else np.nan)
-            moon_phase = args.moon_phase or (
-                'dark' if (np.isfinite(moon_illum) and moon_illum < 0.25) else
-                'grey' if (np.isfinite(moon_illum) and moon_illum < 0.65) else
-                'bright' if np.isfinite(moon_illum) else 'grey')
             if args.allocations == DEFAULT_ALLOCATIONS:
                 logger.warning("Using EXAMPLE allocations (%s) — budgets are "
                                "illustrative until MAGNETS agrees real numbers",
@@ -4086,7 +4120,8 @@ def main():
             orch_plan = orch_run_nightly(date=obs_date, candidates_path=csv_path,
                                          allocations_path=args.allocations,
                                          moon_phase=moon_phase,
-                                         output_dir=orch_dir)
+                                         output_dir=orch_dir,
+                                         history_ledger_path=history_ledger or None)
             logger.info("LLAMAS plan (scheduling authority): %s", orch_dir)
             _record_orchestrator_funnel(summary, orch_plan)
         except Exception as e:

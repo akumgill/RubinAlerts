@@ -8,6 +8,22 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 import os
 
+
+def default_target_ledger_path() -> str:
+    """The persistent cross-night ledger of OBSERVED integration per target.
+
+    One file for every night, written only from what was actually taken
+    (``python -m orchestrator record-night``), read by every pipeline run and
+    nightly plan. Lives under nights/ (gitignored, so per machine);
+    RUBINALERTS_TARGET_LEDGER overrides it. The site's observations table
+    (GET /v1/observations) holds the same records and can rebuild it.
+    """
+    env = os.environ.get('RUBINALERTS_TARGET_LEDGER', '').strip()
+    if env:
+        return env
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'nights', 'target_ledger.json')
+
 # =============================================================================
 # Photometry Constants
 # =============================================================================
@@ -100,8 +116,10 @@ class ScoreConfig:
     v_floor: float = 0.05           # after max-bin normalization to 1.0
     v_unknown_default: float = 0.5  # unknown z when NO night candidate has one
     # Ledger of past observations (orchestrator target ledger) counted into
-    # n_eff per bin; missing/unreadable -> counts of 0 (prior only).
-    ledger_path: str = 'target_ledger.json'
+    # n_eff per bin; missing/unreadable -> counts of 0 (prior only). Until
+    # 2026-12-13 this was a relative 'target_ledger.json' nothing wrote, so
+    # V(z) was always prior-only.
+    ledger_path: str = field(default_factory=default_target_ledger_path)
 
     # --- G: information gain of taking a spectrum ---
     g_both: float = 0.05            # spec-typed AND spec-z: nearly nothing to gain

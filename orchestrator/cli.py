@@ -1,9 +1,11 @@
 """Command-line interface for the LLAMAS observing plan generator.
 
-Supports three subcommands:
-    plan         — Generate observing plan from target CSV (original behavior)
-    run-nightly  — Full nightly run with time accounting and prioritization
-    reconcile    — Post-night time reconciliation
+Subcommands:
+    plan          — Generate observing plan from target CSV (original behavior)
+    run-nightly   — Full nightly run with time accounting and prioritization
+    reconcile     — Post-night time reconciliation
+    record-night  — Write a night's observed time into the cross-night ledger
+    reconcile-target, ledger, fields
 """
 
 import argparse
@@ -42,6 +44,18 @@ def _default_ledger_path(output_dir: str) -> str:
     integration persists alongside the per-program budgets.
     """
     return str(Path(output_dir) / 'target_ledger.json')
+
+
+def _history_ledger_path(arg) -> str:
+    """The cross-night ledger of observed time: ``arg``, else the configured
+    default (nights/target_ledger.json, RUBINALERTS_TARGET_LEDGER overrides).
+    'none' -> '' (no history)."""
+    if arg is not None and str(arg).strip().lower() in ('', 'none'):
+        return ''
+    if arg:
+        return str(arg)
+    from config import default_target_ledger_path
+    return default_target_ledger_path()
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -139,6 +153,7 @@ def cmd_run_nightly(args):
     from .run_nightly import run_nightly
 
     ledger_path = args.target_ledger or _default_ledger_path(args.output_dir)
+    history_path = _history_ledger_path(args.history_ledger) or None
 
     plan = run_nightly(
         date=args.date,
@@ -150,6 +165,7 @@ def cmd_run_nightly(args):
         from_rubinalerts=not args.csv_format,
         target_ledger_path=ledger_path,
         nights_path=args.nights,
+        history_ledger_path=history_path,
     )
 
     if plan.completed:
@@ -219,7 +235,10 @@ def cmd_reconcile_target(args):
     from .target_ledger import TargetLedger
     from .models import Target
 
-    ledger_path = args.target_ledger or _default_ledger_path(args.output_dir)
+    ledger_path = _history_ledger_path(args.target_ledger)
+    if not ledger_path:
+        print("Provide a ledger path (--target-ledger)")
+        sys.exit(1)
     logger.info("Reconciling target ledger: %s", ledger_path)
     ledger = TargetLedger.load(ledger_path)
 
@@ -250,6 +269,45 @@ def cmd_reconcile_target(args):
         print(f"Reconciled {target.name or 'target'} on {args.date}: "
               f"{direction} {abs(delta) / 60.0:.1f} min")
     print(f"  cumulative now {ledger.cumulative_seconds(target) / 60.0:.1f} min")
+
+
+def cmd_record_night(args):
+    """Write one observed night into the cross-night ledger.
+
+    Associates the night's observation records (FITS dir, site export JSON
+    or CSV log) to the candidates the night was planned from, and replaces
+    that date's record in the ledger. Offline; never calls the site.
+    """
+    _setup_logging(args.verbose)
+
+    from .night_history import (load_observation_records,
+                                load_candidate_table, record_night)
+    from .target_ledger import TargetLedger
+
+    ledger_path = _history_ledger_path(args.history_ledger)
+    if not ledger_path:
+        print("record-night needs a ledger (--history-ledger)")
+        sys.exit(1)
+    records = load_observation_records(args.observations)
+    cands = load_candidate_table(args.candidates)
+    ledger = TargetLedger.load(ledger_path)
+    res = record_night(args.date, records, cands, ledger,
+                       program=args.program, radius_arcsec=args.radius,
+                       dry_run=args.dry_run)
+
+    print(f"\n{args.date}: {res['n_records']} records, "
+          f"{res['n_science']} science, {len(res['dropped'])} dropped")
+    for c in res['charges']:
+        print(f"  {c['target']:<24} {c['phase']:<10} {c['minutes']:6.1f} min"
+              f"  {c['program'] or ''}")
+    if res['unassociated']:
+        print(f"Unassociated (not charged): {len(res['unassociated'])}")
+        for u in res['unassociated']:
+            print(f"  {u['filename']:<28} {u['object']}")
+    if args.dry_run:
+        print(f"(dry run: {ledger_path} not written)")
+    else:
+        print(f"Ledger: {ledger_path}")
 
 
 def cmd_fields(args):
@@ -288,7 +346,10 @@ def cmd_ledger(args):
 
     from .target_ledger import TargetLedger
 
-    ledger_path = args.target_ledger or _default_ledger_path(args.output_dir)
+    ledger_path = _history_ledger_path(args.target_ledger)
+    if not ledger_path:
+        print("Provide a ledger path (--target-ledger)")
+        sys.exit(1)
     ledger = TargetLedger.load(ledger_path)
 
     summary = ledger.summary()
@@ -361,12 +422,17 @@ def main():
                                      'normal prioritization. If omitted, all '
                                      'must-see targets are honored.')
     nightly_parser.add_argument('--target-ledger', default=None,
-                                help='Per-target integration ledger JSON. '
-                                     'Defaults to <output-dir>/target_ledger.json. '
-                                     'Tracks cumulative integration per target '
-                                     'across nights so satisfied targets are '
-                                     'excluded and partial ones get only their '
-                                     'remaining time.')
+                                help='Where tonight\'s projected per-target '
+                                     'charges are written. Defaults to '
+                                     '<output-dir>/target_ledger.json.')
+    nightly_parser.add_argument('--history-ledger', default=None,
+                                help='Cross-night ledger of OBSERVED time, read '
+                                     'but never charged by the plan (satisfied '
+                                     'targets are excluded, partial ones get '
+                                     'their remaining time). Default: '
+                                     'nights/target_ledger.json '
+                                     '(RUBINALERTS_TARGET_LEDGER overrides); '
+                                     "'none' to plan without history.")
 
     # reconcile subcommand
     reconcile_parser = subparsers.add_parser('reconcile',
@@ -414,23 +480,51 @@ def main():
     rt_parser.add_argument('--date', required=True,
                            help='Date to reconcile YYYY-MM-DD')
     rt_parser.add_argument('--output-dir', default='output/',
-                           help='Output directory holding the ledger file')
+                           help='Unused; kept for old command lines')
     rt_parser.add_argument('--target-ledger', default=None,
-                           help='Explicit ledger path (default: '
-                                '<output-dir>/target_ledger.json)')
+                           help='Ledger path (default: the cross-night '
+                                'ledger, nights/target_ledger.json)')
     rt_parser.add_argument('-v', '--verbose', action='store_true')
 
     # ledger subcommand (W11): print the integration ledger summary
     ledger_parser = subparsers.add_parser(
         'ledger', help='Show the per-target integration ledger summary')
     ledger_parser.add_argument('--output-dir', default='output/',
-                               help='Output directory holding the ledger file')
+                               help='Unused; kept for old command lines')
     ledger_parser.add_argument('--target-ledger', default=None,
-                               help='Explicit ledger path (default: '
+                               help='Ledger path (default: the cross-night '
+                                    'ledger, nights/target_ledger.json; a '
+                                    'plan\'s projection is '
                                     '<output-dir>/target_ledger.json)')
     ledger_parser.add_argument('--show-satisfied', action='store_true',
                                help='Include already-satisfied targets')
     ledger_parser.add_argument('-v', '--verbose', action='store_true')
+
+    # record-night subcommand: observed time -> the cross-night ledger
+    rn_parser = subparsers.add_parser(
+        'record-night',
+        help="Write a night's observed time into the cross-night ledger")
+    rn_parser.add_argument('--date', required=True,
+                           help='Night (evening date) YYYY-MM-DD, as planned')
+    rn_parser.add_argument('--observations', required=True,
+                           help='FITS directory, site export JSON (GET '
+                                '/v1/observations?night=... saved to a file) '
+                                'or CSV log (utc_start, mjd, ra, dec, '
+                                'object_name_raw, exptime_s, filename)')
+    rn_parser.add_argument('--candidates', required=True, nargs='+',
+                           help='candidates.csv the night was planned from '
+                                '(plus any manual target lists)')
+    rn_parser.add_argument('--history-ledger', default=None,
+                           help='Ledger to write (default: '
+                                'nights/target_ledger.json)')
+    rn_parser.add_argument('--program', default=None,
+                           help='Program for records that carry none')
+    rn_parser.add_argument('--radius', type=float, default=60.0,
+                           help='Pointing association radius, arcsec '
+                                '(default 60, the site\'s rule)')
+    rn_parser.add_argument('--dry-run', action='store_true',
+                           help='Show the association; write nothing')
+    rn_parser.add_argument('-v', '--verbose', action='store_true')
 
     # fields subcommand: which DDFs are well-placed at LCO tonight
     fields_parser = subparsers.add_parser(
@@ -444,7 +538,7 @@ def main():
 
     # Backward compatibility: if first arg is not a subcommand, assume 'plan'
     known_commands = {'plan', 'run-nightly', 'reconcile',
-                      'reconcile-target', 'ledger', 'fields'}
+                      'reconcile-target', 'ledger', 'fields', 'record-night'}
     if len(sys.argv) > 1 and sys.argv[1] not in known_commands and sys.argv[1] != '-h' and sys.argv[1] != '--help':
         sys.argv.insert(1, 'plan')
 
@@ -460,6 +554,8 @@ def main():
         cmd_reconcile_target(args)
     elif args.command == 'ledger':
         cmd_ledger(args)
+    elif args.command == 'record-night':
+        cmd_record_night(args)
     elif args.command == 'fields':
         cmd_fields(args)
     else:

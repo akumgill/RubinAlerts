@@ -345,6 +345,17 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Stubbs key, after Render had 55ee8bc): 28 science + 4 WDFS legs enqueued,
   prod plan identical line for line to the local dry run (19 visits, 6.39 h,
   no warnings). Run sheet regenerated from prod, package re-zipped.
+- **Site shows the planner's bright standards** (0e8b0e2, pushed): the plan
+  table, print sheet and CSV now list CD-34d241 (evening twilight), LTT1020
+  (~04:42) and HILT600 (morning twilight) in time order, from `plan.standards`
+  (`api/plan_export.plan_rows`; `stdRow` in web/app.js). Visit numbers unchanged.
+  Akum: redeploys are fine for now; restage before the plan goes to Chris if the
+  deploy emptied the queue (Render disk still unchecked).
+- **Plan doc reorganised for Chris** (Dec 13, late): main tab is now the case
+  for the night (bottom line, why this night, the night with UT / Chile / Boston
+  times, the plan, targets, decisions (a)-(f) with the options table, running
+  it, to-dos). Engineering history, the remote-observing procedure and the LCO
+  questions moved to a second tab, "Operations and pipeline notes".
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

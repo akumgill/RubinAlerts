@@ -829,6 +829,31 @@ def select_wide_candidates(df, mjd_now, days_back=30,
     return df
 
 
+# Newest-object MJD of the ALeRCE ZTF database, checked once per run.
+_ALERCE_NEWEST = {}
+
+
+def alerce_ztf_newest_mjd(db=None, refresh=False):
+    """First-detection MJD of the newest object in the ALeRCE ZTF database.
+
+    Cached for the run; NaN when the check itself fails (callers then carry on
+    as if the database were live).
+    """
+    if not refresh and 'mjd' in _ALERCE_NEWEST:
+        return _ALERCE_NEWEST['mjd']
+    try:
+        if db is None:
+            from broker_clients.alerce_db_client import AlerceDBClient
+            db = AlerceDBClient()
+            db.connect()
+        newest = float(db.newest_object_mjd())
+    except Exception as e:
+        logger.debug("ALeRCE-ZTF freshness check failed: %s", e)
+        newest = float('nan')
+    _ALERCE_NEWEST['mjd'] = newest
+    return newest
+
+
 def fetch_ztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
                               dec_limit=WIDE_DEC_LIMIT, max_mag=WIDE_MAX_MAG,
                               hostless_max_mag=WIDE_HOSTLESS_MAX_MAG,
@@ -855,6 +880,20 @@ def fetch_ztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
         from broker_clients.alerce_db_client import AlerceDBClient
         db = AlerceDBClient()
         db.connect()
+        # Freshness first: a database that stopped updating answers every
+        # fresh-candidate query with nothing, which must not read as an
+        # empty sky. (The public ALeRCE ZTF database froze at MJD 61229.5.)
+        newest = alerce_ztf_newest_mjd(db, refresh=True)
+        if np.isfinite(newest) and newest < mjd_now - days_back:
+            status['responded'] = True
+            status['error'] = (f'stale: newest object MJD {newest:.1f} '
+                               f'({mjd_now - newest:.0f} d old)')
+            logger.warning("ALeRCE-ZTF database is stale: newest object MJD "
+                           "%.1f, %.0f days before tonight; not queried for "
+                           "candidates", newest, mjd_now - newest)
+            funnel.record('alerce-ztf SQL (fresh SN class, dec, baseline)', 0,
+                          survey='ztf', chain='ztf:alerce', note=status['error'])
+            return pd.DataFrame(), status
         rows = db.query_fresh_sn_candidates_multi(
             mjd_now, min_prob=min_prob, days_back=days_back,
             max_baseline_days=max_baseline_days, dec_limit=dec_limit)
@@ -865,21 +904,8 @@ def fetch_ztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
 
     status['responded'] = True
     if len(rows) == 0:
-        # An empty answer from a database that stopped updating is not an
-        # empty sky: say so in the broker status.
-        try:
-            newest = db.newest_object_mjd()
-        except Exception:
-            newest = float('nan')
-        if np.isfinite(newest) and newest < mjd_now - days_back:
-            status['error'] = (f'stale: newest object MJD {newest:.1f} '
-                               f'({mjd_now - newest:.0f} d old)')
-            logger.warning("ALeRCE-ZTF database is stale: newest object MJD "
-                           "%.1f, %.0f days before tonight", newest,
-                           mjd_now - newest)
         funnel.record('alerce-ztf SQL (fresh SN class, dec, baseline)', 0,
-                      survey='ztf', chain='ztf:alerce',
-                      note=status['error'] or '')
+                      survey='ztf', chain='ztf:alerce')
         return pd.DataFrame(), status
 
     # Aggregate (object, band) rows -> one row per object
@@ -999,6 +1025,10 @@ def fetch_finkztf_wide_candidates(mjd_now, min_prob=0.3, days_back=30,
     g['early_ia_score'] = np.where(g['fink_class'] == 'Early SN Ia candidate',
                                    g['sn_ia_prob'], np.nan)
     g['broker'] = 'Fink-ZTF'
+    # TNS spectroscopic type from Fink's d:tns, under its own name so it
+    # survives the merge (tns_type itself is rebuilt after the cut).
+    g['tns_type_ztf'] = (g['tns_type'].fillna('').astype(str).str.strip()
+                         if 'tns_type' in g.columns else '')
     g['z_phot'] = np.nan
     g['z_tns'] = np.nan
     g['brightest_mag'] = pd.to_numeric(g['magnitude'], errors='coerce')
@@ -1061,59 +1091,85 @@ def write_broker_status(broker_status, night_dir):
     return path
 
 
+# TNS spectroscopic types: a supernova of any subtype passes the probability
+# cut whatever the photometric classifiers say (118 of the 165 Fink-ZTF
+# candidates under P(Ia) 0.30 on 2026-12-13 were TNS SNe Ia). Anything else
+# TNS has typed it as (AGN, CV, TDE, Nova, Varstar, ...) is not a SN target.
+_TNS_COLUMNS = ('tns_type', 'tns_type_xm', 'tns_type_ztf')
+
+
+def _tns_spec_class(t) -> str:
+    """'sn' for a TNS supernova type, 'other' for any other type, '' if none."""
+    if t is None or (isinstance(t, float) and np.isnan(t)):
+        return ''
+    u = str(t).strip().upper()
+    if u in ('', 'NAN', 'NONE', 'NULL'):
+        return ''
+    return 'sn' if u.startswith(('SN', 'SLSN')) else 'other'
+
+
 def _coalesce_effective_prob(screened, min_prob):
-    """Coalesced effective probability + filter (shared DDF/wide post-merge).
+    """Probability cut shared by the DDF and wide paths (post-merge).
 
-    mean_ia_prob stays ML-only (never polluted by the heuristic proxy). The
-    coalescing chain for the filter is:
+    The cut is on P(SN), the same meaning for both surveys (Akum,
+    2026-12-13): Rubin's Fink stream has no Ia-specific score, only SN vs
+    other. P(Ia), where a broker gives one, is left to the ranking
+    (mean_ia_prob, w_iaspec). The chain for effective_prob:
 
-      1. mean_ia_prob      — cross-broker pooled ML P(Ia)          -> 'ml'
-      2. sn_score          — single-classifier ML score (Fink SN-vs-other, or
-                             the ALeRCE class probability for non-Ia classes,
-                             whose Ia prob is deliberately NaN). Still ML,
-                             class-level, so a ZTF SNII survives the filter
-                             instead of being wrongly dropped        -> 'ml'
-      3. antares_proxy_prob — capped heuristic; the object survives,
-                             down-ranked, flagged needs_classification so the
-                             observer knows a spectrum is a typing
-                             observation, not a confirmed-Ia follow-up
-                                                          -> 'antares_proxy'
+      1. sn_score          — SN vs other: Fink LSST snnSnVsOthers, Fink-ZTF
+                             snn_sn_vs_all, ALeRCE class probability   -> 'ml'
+      2. mean_ia_prob      — pooled ML P(Ia), only where no SN score
+                             exists (older DDF frames)                 -> 'ml'
+      3. antares_proxy_prob — capped heuristic; kept, down-ranked, flagged
+                             needs_classification         -> 'antares_proxy'
 
-    Critical during the Rubin downtime when ZTF-fed brokers are primary.
-    Returns the frame filtered to effective_prob >= min_prob, with
-    effective_prob / prob_source / needs_classification columns attached.
+    A TNS spectroscopic type overrides all of it: a TNS supernova passes
+    with effective_prob 1 ('tns_spec'); any other TNS type is dropped.
+    Returns the filtered frame with effective_prob / prob_source /
+    needs_classification / tns_spec_class attached.
     """
-    if 'mean_ia_prob' not in screened.columns:
+    if 'mean_ia_prob' not in screened.columns and 'sn_score' not in screened.columns:
         return screened
-    ml = pd.to_numeric(screened['mean_ia_prob'], errors='coerce')
-    score = pd.to_numeric(
-        screened.get('sn_score', pd.Series(np.nan, index=screened.index)),
-        errors='coerce')
-    proxy = pd.to_numeric(
-        screened.get('antares_proxy_prob',
-                     pd.Series(np.nan, index=screened.index)),
-        errors='coerce')
+    nan = pd.Series(np.nan, index=screened.index)
+    ml = pd.to_numeric(screened.get('mean_ia_prob', nan), errors='coerce')
+    score = pd.to_numeric(screened.get('sn_score', nan), errors='coerce')
+    proxy = pd.to_numeric(screened.get('antares_proxy_prob', nan),
+                          errors='coerce')
+    spec = pd.Series('', index=screened.index)
+    for col in _TNS_COLUMNS:
+        if col in screened.columns:
+            c = screened[col].map(_tns_spec_class)
+            spec = spec.where(spec != '', c)
+
     screened = screened.copy()
-    screened['effective_prob'] = ml.where(
-        ml.notna(), score.where(score.notna(), proxy))
+    p_sn = score.where(score.notna(), ml)
+    screened['effective_prob'] = p_sn.where(p_sn.notna(), proxy)
     screened['prob_source'] = np.where(
-        ml.notna() | score.notna(), 'ml',
-        np.where(proxy.notna(), 'antares_proxy', 'none'))
-    screened['needs_classification'] = screened['prob_source'] != 'ml'
+        p_sn.notna(), 'ml', np.where(proxy.notna(), 'antares_proxy', 'none'))
+    is_sn = spec == 'sn'
+    screened.loc[is_sn, 'effective_prob'] = 1.0
+    screened.loc[is_sn, 'prob_source'] = 'tns_spec'
+    screened['tns_spec_class'] = spec
+    screened['needs_classification'] = ~screened['prob_source'].isin(
+        ['ml', 'tns_spec'])
+
     before = len(screened)
     eff = screened['effective_prob']
-    funnel.record(f'effective P >= {min_prob:.2f}', screened[eff >= min_prob],
+    keep = (eff >= min_prob) & (spec != 'other')
+    rest = ~keep & (spec != 'other')
+    funnel.record(f'P(SN) >= {min_prob:.2f} or TNS SN', screened[keep],
                   inp=screened,
-                  drops={'no probability': screened[eff.isna()],
-                         'below cut (pooled mean_ia_prob)':
-                             screened[(eff < min_prob) & ml.notna()],
-                         'below cut (sn_score)':
-                             screened[(eff < min_prob) & ml.isna()]})
-    screened = screened[screened['effective_prob'] >= min_prob].copy()
+                  drops={'TNS non-SN type': screened[spec == 'other'],
+                         'no probability': screened[rest & eff.isna()],
+                         'P(SN) below cut': screened[rest & eff.notna()]},
+                  note=f"{int(is_sn.sum())} passed on a TNS SN type")
+    screened = screened[keep].copy()
     n_proxy = int((screened['prob_source'] == 'antares_proxy').sum())
-    logger.info("After effective P(Ia) >= %.2f: %d (dropped %d; "
-                "%d kept on ANTARES proxy, flagged needs_classification)",
-                min_prob, len(screened), before - len(screened), n_proxy)
+    n_spec = int((screened['prob_source'] == 'tns_spec').sum())
+    logger.info("After P(SN) >= %.2f: %d (dropped %d, %d of them TNS non-SN "
+                "types; %d kept on a TNS SN type, %d on the ANTARES proxy)",
+                min_prob, len(screened), before - len(screened),
+                int((spec == 'other').sum()), n_spec, n_proxy)
     return screened
 
 
@@ -1762,6 +1818,15 @@ def fetch_and_fit(fink, candidates_df, mjd_now, fetch_ztf=True, fetch_atlas=True
                 logger.warning("Fink-ZTF photometry batch failed: %s", e)
 
         if HAS_ALERCE:
+            # The ALeRCE ZTF database froze at MJD 61229.5. Its detections are
+            # archival, but still worth having: years of ZTF history at a
+            # Rubin position is what the long-baseline gate below catches as
+            # AGN/variable (5 of 14 such drops on 2026-12-13).
+            newest = _ALERCE_NEWEST.get('mjd', np.nan)
+            if np.isfinite(newest) and newest < mjd_now - 30:
+                logger.info("ALeRCE-ZTF photometry: archival only (database "
+                            "newest MJD %.1f), used for long-baseline "
+                            "variability", newest)
             covered = {str(k) for k in ztf_data}
             ztf_positions = []
             for did in dia_ids:
@@ -2056,7 +2121,11 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
         # Prefer Fink's sn_score (real ML classifier) over mean_ia_prob (may include ANTARES proxy)
         sn_score = cand.get('sn_score')
         mean_prob = cand.get('mean_ia_prob', np.nan)
-        if pd.notna(sn_score) and float(sn_score) > 0:
+        if cand.get('prob_source') == 'tns_spec':
+            # Spectroscopically a SN: the photometric score (often 0 for
+            # these) must not set w_prob; Ia vs non-Ia is w_iaspec's job.
+            ia_prob = 1.0
+        elif pd.notna(sn_score) and float(sn_score) > 0:
             ia_prob = float(sn_score)
         elif pd.notna(mean_prob):
             ia_prob = mean_prob
@@ -2079,8 +2148,12 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
         alerce_cls = str(cand.get('alerce_class') or '')
         early_ia = pd.to_numeric(pd.Series([cand.get('early_ia_score')]),
                                  errors='coerce').iloc[0]
+        finkztf_ia = pd.to_numeric(pd.Series(
+            [cand.get('classification_Fink-ZTF_ia_prob')]), errors='coerce').iloc[0]
         if tns_type.startswith('SN Ia'):
             ia_evidence = 1.0
+        elif _tns_spec_class(tns_type) == 'sn':
+            ia_evidence = 0.0  # spectroscopic non-Ia SN
         elif alerce_cls == 'SNIa':
             p = float(pd.to_numeric(
                 pd.Series([cand.get('mean_ia_prob')]), errors='coerce'
@@ -2088,6 +2161,10 @@ def build_summary_table(candidates_df, fit_results, mjd_now, host_info=None,
             ia_evidence = 0.5 + 0.5 * min(max(p, 0.0), 1.0)
         elif alerce_cls in ('SNII', 'SNIbc', 'SLSN'):
             ia_evidence = 0.0  # positively classified non-Ia -> mild demotion
+        elif pd.notna(finkztf_ia):
+            # Fink-ZTF SuperNNova Ia vs non-Ia: no longer part of the cut, so
+            # it acts here (0.5 neutral, w_iaspec 0.8-1.2).
+            ia_evidence = min(max(float(finkztf_ia), 0.0), 1.0)
         if pd.notna(early_ia) and early_ia > 0:
             ia_evidence = np.nanmax([ia_evidence,
                                      0.5 + 0.5 * min(float(early_ia), 1.0)])
@@ -3681,13 +3758,18 @@ def main():
         # queries (~100/min, 60s penalty sleeps) for identical information.
         def _xm(col):
             return candidates.get(col, pd.Series('', index=candidates.index))
+        def _txt(col):
+            return _xm(col).fillna('').astype(str).str.strip().replace(
+                {'nan': '', 'None': ''})
         candidates['tns_name'] = _xm('tns_name_xm')
-        candidates['tns_type'] = _xm('tns_type_xm').replace('', np.nan)
+        # Rubin's type from Fink's TNS cross-match, else Fink-ZTF's d:tns
+        ttype = _txt('tns_type_xm')
+        ttype = ttype.where(ttype != '', _txt('tns_type_ztf'))
+        candidates['tns_type'] = ttype.replace('', np.nan)
         candidates['tns_redshift'] = pd.to_numeric(
             candidates.get('z_tns', pd.Series(dtype=float, index=candidates.index)),
             errors='coerce')
-        candidates['tns_match'] = (
-            _xm('tns_name_xm').fillna('').astype(str).str.strip() != '')
+        candidates['tns_match'] = (_txt('tns_name_xm') != '') | (ttype != '')
         logger.info("TNS via Fink payload: %d/%d already reported, "
                     "%d spectroscopically classified",
                     int(candidates['tns_match'].sum()), len(candidates),

@@ -343,18 +343,81 @@ class TestXmFirstNonBlank:
 
 
 class TestEffectiveProbCoalescing:
-    """Chain: mean_ia_prob (ml) -> sn_score (ml) -> antares_proxy -> none."""
+    """Chain: sn_score (ml) -> mean_ia_prob (ml) -> antares_proxy -> none,
+    with a TNS spectroscopic type overriding all of it."""
 
     def test_chain_and_labels(self):
         df = pd.DataFrame({
-            'mean_ia_prob': [0.9, np.nan, np.nan],
-            'sn_score': [0.8, 0.7, np.nan],
-            'antares_proxy_prob': [np.nan, np.nan, 0.45],
+            'mean_ia_prob': [0.9, np.nan, np.nan, 0.6],
+            'sn_score': [0.8, 0.7, np.nan, np.nan],
+            'antares_proxy_prob': [np.nan, np.nan, 0.45, np.nan],
         })
         out = _coalesce_effective_prob(df, min_prob=0.3)
-        assert list(out['effective_prob']) == pytest.approx([0.9, 0.7, 0.45])
-        assert list(out['prob_source']) == ['ml', 'ml', 'antares_proxy']
-        assert list(out['needs_classification']) == [False, False, True]
+        # P(SN) first; pooled P(Ia) only where no SN score exists
+        assert list(out['effective_prob']) == pytest.approx([0.8, 0.7, 0.45, 0.6])
+        assert list(out['prob_source']) == ['ml', 'ml', 'antares_proxy', 'ml']
+        assert list(out['needs_classification']) == [False, False, True, False]
+
+    def test_antares_proxy_only_unchanged(self):
+        # DDF frame shape: no sn_score column at all, proxy carries the row
+        df = pd.DataFrame({
+            'mean_ia_prob': [np.nan, np.nan],
+            'antares_proxy_prob': [0.45, 0.2],
+        })
+        out = _coalesce_effective_prob(df, min_prob=0.3)
+        assert len(out) == 1
+        assert out['effective_prob'].iloc[0] == pytest.approx(0.45)
+        assert out['prob_source'].iloc[0] == 'antares_proxy'
+        assert bool(out['needs_classification'].iloc[0])
+
+    def test_tns_ia_passes_with_zero_scores(self):
+        # Fink-ZTF shape: confirmed Ia whose photometric scores are both 0
+        df = pd.DataFrame({
+            'mean_ia_prob': [0.0, 0.0],
+            'sn_score': [0.0, 0.0],
+            'tns_type_ztf': ['SN Ia', ''],
+            'tns_type_xm': ['', 'SN Ia-91T-like'],
+        })
+        out = _coalesce_effective_prob(df, min_prob=0.3)
+        assert len(out) == 2
+        assert list(out['effective_prob']) == pytest.approx([1.0, 1.0])
+        assert list(out['prob_source']) == ['tns_spec', 'tns_spec']
+        assert not out['needs_classification'].any()
+
+    def test_tns_non_ia_sn_passes(self):
+        df = pd.DataFrame({'sn_score': [0.0], 'mean_ia_prob': [np.nan],
+                           'tns_type_ztf': ['SN II']})
+        out = _coalesce_effective_prob(df, min_prob=0.3)
+        assert len(out) == 1
+        assert out['prob_source'].iloc[0] == 'tns_spec'
+
+    def test_tns_non_sn_type_dropped(self):
+        df = pd.DataFrame({
+            'sn_score': [0.95, 0.95, 0.95, 0.95],
+            'mean_ia_prob': [0.9, 0.9, 0.9, 0.9],
+            'tns_type_xm': ['AGN', 'TDE', 'CV', 'Impostor-SN'],
+        })
+        out = _coalesce_effective_prob(df, min_prob=0.3)
+        assert len(out) == 0
+
+    def test_photometric_non_ia_sn_passes(self):
+        # high SN-vs-other, low P(Ia): passes the cut, P(Ia) left to ranking
+        df = pd.DataFrame({'sn_score': [0.85], 'mean_ia_prob': [0.05]})
+        out = _coalesce_effective_prob(df, min_prob=0.3)
+        assert len(out) == 1
+        assert out['effective_prob'].iloc[0] == pytest.approx(0.85)
+        assert out['mean_ia_prob'].iloc[0] == pytest.approx(0.05)
+
+    def test_tns_spec_class(self):
+        from run_tonight import _tns_spec_class
+        for t in ('SN Ia', 'SN Ia-91bg-like', 'SN II', 'SN IIn', 'SN Ic-BL',
+                  'SLSN-I', 'SN'):
+            assert _tns_spec_class(t) == 'sn', t
+        for t in ('Impostor-SN', 'AGN', 'TDE', 'CV', 'Nova', 'Varstar',
+                  'Other'):
+            assert _tns_spec_class(t) == 'other', t
+        for t in ('', '  ', 'nan', 'None', None, np.nan):
+            assert _tns_spec_class(t) == '', t
 
     def test_no_probability_anywhere_dropped(self):
         df = pd.DataFrame({
@@ -576,7 +639,7 @@ class TestWideFetchIntegration:
             'brightest_mag': 18.85, 'last_mjd': MJD_NOW - 5,
             'z_phot': np.nan, 'z_tns': np.nan, 'ddf_field': None,
             'fink_class': '(TNS) SN Ia', 'tns_type': 'SN Ia',
-            'tns_classified': True,
+            'tns_type_ztf': 'SN Ia', 'tns_classified': True,
         }])
         empty = {'queried': True, 'responded': True, 'n_returned': 0, 'error': None}
         monkeypatch.setattr(rt, 'fetch_ztf_wide_candidates',
@@ -591,12 +654,147 @@ class TestWideFetchIntegration:
         assert len(out) == 1
         row = out.iloc[0]
         assert set(out['brokers_detected']) == {'Fink-ZTF'}
-        # genuine P(Ia) from Fink SNN pooled into mean_ia_prob, survives cut
+        # P(Ia) from Fink SNN still pooled into mean_ia_prob for the ranking;
+        # the TNS type carries the cut
         assert row['mean_ia_prob'] == pytest.approx(0.92)
-        assert row['effective_prob'] == pytest.approx(0.92)
-        assert row['prob_source'] == 'ml'
+        assert row['tns_type_ztf'] == 'SN Ia'
+        assert row['effective_prob'] == pytest.approx(1.0)
+        assert row['prob_source'] == 'tns_spec'
         assert not bool(row['needs_classification'])
         assert row['ztf_oid'] == 'ZTF26abetmwf'
+
+    def test_finkztf_untyped_cut_on_sn_score(self, monkeypatch):
+        # Untyped Fink-ZTF object: low P(Ia), high SN-vs-all -> passes on
+        # sn_score; P(Ia) stays in mean_ia_prob for the ranking.
+        import run_tonight as rt
+
+        fz = pd.DataFrame([{
+            'diaObjectId': 'ZTF26xyz', 'object_id': 'ZTF26xyz',
+            'ra': 329.79, 'dec': 1.36, 'sn_score': 0.81, 'sn_ia_prob': 0.04,
+            'early_ia_score': np.nan, 'broker': 'Fink-ZTF',
+            'brightest_mag': 18.85, 'last_mjd': MJD_NOW - 5,
+            'z_phot': np.nan, 'z_tns': np.nan, 'ddf_field': None,
+            'fink_class': 'SN candidate', 'tns_type_ztf': '',
+        }])
+        empty = {'queried': True, 'responded': True, 'n_returned': 0, 'error': None}
+        monkeypatch.setattr(rt, 'fetch_ztf_wide_candidates',
+                            lambda *a, **k: (pd.DataFrame(), empty))
+        monkeypatch.setattr(rt, 'fetch_finkztf_wide_candidates',
+                            lambda *a, **k: (fz, {'queried': True, 'responded': True,
+                                                  'n_returned': 1, 'error': None}))
+        out, _ = rt.fetch_all_broker_candidates(
+            None, min_prob=0.3, days_back=30, sky_mode='wide', mjd_now=MJD_NOW)
+        assert len(out) == 1
+        row = out.iloc[0]
+        assert row['effective_prob'] == pytest.approx(0.81)
+        assert row['prob_source'] == 'ml'
+        assert row['mean_ia_prob'] == pytest.approx(0.04)
+
+
+class TestAlerceStale:
+    """A frozen ALeRCE ZTF database is detected before the candidate query."""
+
+    class FakeDB:
+        newest = 61229.5
+        calls = []
+
+        def connect(self):
+            pass
+
+        def newest_object_mjd(self):
+            type(self).calls.append('newest')
+            return type(self).newest
+
+        def query_fresh_sn_candidates_multi(self, *a, **k):
+            type(self).calls.append('query')
+            return pd.DataFrame()
+
+    @pytest.fixture(autouse=True)
+    def _fresh_cache(self, monkeypatch):
+        import run_tonight as rt
+        import broker_clients.alerce_db_client as adb
+        monkeypatch.setattr(rt, '_ALERCE_NEWEST', {})
+        monkeypatch.setattr(adb, 'AlerceDBClient', self.FakeDB)
+        self.FakeDB.calls = []
+        self.FakeDB.newest = 61229.5
+
+    def test_stale_skips_candidate_query(self):
+        import run_tonight as rt
+        out, status = rt.fetch_ztf_wide_candidates(61389.0, days_back=30)
+        assert len(out) == 0
+        assert status['responded'] is True
+        assert status['error'].startswith('stale')
+        assert self.FakeDB.calls == ['newest']
+
+    def test_freshness_cached_for_photometry(self):
+        import run_tonight as rt
+        rt.fetch_ztf_wide_candidates(61389.0, days_back=30)
+        # later callers read the cached value, no second database round trip
+        assert rt.alerce_ztf_newest_mjd() == pytest.approx(61229.5)
+        assert self.FakeDB.calls == ['newest']
+
+    def test_fresh_database_still_queried(self):
+        import run_tonight as rt
+        self.FakeDB.newest = 61388.0
+        out, status = rt.fetch_ztf_wide_candidates(61389.0, days_back=30)
+        assert self.FakeDB.calls == ['newest', 'query']
+        assert status['error'] is None
+
+    def test_check_failure_means_live(self):
+        import run_tonight as rt
+
+        class Broken:
+            def newest_object_mjd(self):
+                raise RuntimeError('down')
+
+        assert np.isnan(rt.alerce_ztf_newest_mjd(Broken(), refresh=True))
+
+
+class TestSummaryProbability:
+    """Ranking side of the P(SN) cut: TNS SNe get full w_prob, Fink-ZTF
+    P(Ia) moves into w_iaspec."""
+
+    @staticmethod
+    def _fit():
+        return {
+            'diaObjectId': 'obj1', 'peak_mag': 20.5, 'peak_mjd': 61015.0,
+            'peak_band': 'r', 'delta_t': 5.0, 'rise_time': 15.0,
+            'fit_method': 'villar_mb', 'salt_rescued': False,
+            'n_points': 20, 'n_bands': 2, 'surveys': ['ZTF'],
+            'n_ztf': 20, 'n_atlas': 0, 'salt': None,
+            'parabola': {'per_band': {}, 'best': None},
+            'villar': {'per_band': {}, 'best': None},
+        }
+
+    def _row(self, **cand):
+        import run_tonight as rt
+        base = {'diaObjectId': 'obj1', 'ra': 150.0, 'dec': -30.0,
+                'num_brokers': 1}
+        base.update(cand)
+        summary = rt.build_summary_table(pd.DataFrame([base]),
+                                         {'obj1': self._fit()}, 61020.0)
+        return summary.iloc[0]
+
+    def test_tns_spec_full_w_prob(self):
+        row = self._row(sn_score=0.0, mean_ia_prob=0.0,
+                        prob_source='tns_spec', tns_type='SN Ia')
+        assert row['w_prob'] == pytest.approx(1.0)
+        assert row['w_iaspec'] == pytest.approx(1.2)
+
+    def test_tns_non_ia_sn_demoted(self):
+        row = self._row(sn_score=0.0, prob_source='tns_spec', tns_type='SN II')
+        assert row['w_prob'] == pytest.approx(1.0)
+        assert row['w_iaspec'] == pytest.approx(0.8)
+
+    def test_finkztf_ia_prob_feeds_w_iaspec(self):
+        low = self._row(sn_score=0.8, mean_ia_prob=0.05,
+                        **{'classification_Fink-ZTF_ia_prob': 0.05})
+        high = self._row(sn_score=0.8, mean_ia_prob=0.95,
+                         **{'classification_Fink-ZTF_ia_prob': 0.95})
+        assert low['w_prob'] == pytest.approx(high['w_prob'])
+        assert low['w_iaspec'] == pytest.approx(0.8 + 0.4 * 0.05)
+        assert high['w_iaspec'] == pytest.approx(0.8 + 0.4 * 0.95)
+        assert high['merit'] > low['merit']
 
 
 class TestZEnrichment:

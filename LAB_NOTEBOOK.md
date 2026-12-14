@@ -341,6 +341,10 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   - Dec 15: both WDFS0956-38 legs have zero slack (the high leg must start
     04:49); AT2026allh 24 min, AT2026ajis 13 min. Run sheet in the package.
     560 tests pass.
+- **Staged on prod** (Dec 13, 23:15 EST; Akum ran it from his shell with the
+  Stubbs key, after Render had 55ee8bc): 28 science + 4 WDFS legs enqueued,
+  prod plan identical line for line to the local dry run (19 visits, 6.39 h,
+  no warnings). Run sheet regenerated from prod, package re-zipped.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

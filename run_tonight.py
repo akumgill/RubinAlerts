@@ -4437,9 +4437,16 @@ def main():
                 delta_t=pd.to_numeric(summary.get('delta_t'), errors='coerce'),
                 z=z_score, ledger_counts=ledger_counts,
                 ra=pd.to_numeric(summary.get('ra'), errors='coerce'),
-                lst_hours=lst_hours)
+                lst_hours=lst_hours,
+                host_norm_offset=pd.to_numeric(summary.get('host_norm_offset'),
+                                               errors='coerce'),
+                host_tractor_type=summary.get('host_tractor_type'),
+                host_offset_arcsec=pd.to_numeric(
+                    summary.get('nuclear_offset_arcsec'), errors='coerce'),
+                salt_x1=pd.to_numeric(summary.get('salt_x1'), errors='coerce'),
+                salt_c=pd.to_numeric(summary.get('salt_c'), errors='coerce'))
             for col in ('score', 'p_usable', 'v_z', 'g_info', 'u_urgency',
-                        'w_lcq', 'e_east'):
+                        'w_lcq', 'e_east', 'w_hostpos', 'w_cuts'):
                 summary[col] = sb[col]
             summary['score_rate'] = summary['score'] * density
             s = summary['score_rate']

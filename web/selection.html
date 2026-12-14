@@ -19,6 +19,13 @@
     :root[data-theme="light"] .badge.spectype{color:#b3802e;border-color:#b3802e;}
     .badge.nuclear{color:var(--err);border-color:var(--err);}
     .badge.sparse{color:var(--faint);border-color:var(--faint);}
+    .badge.psfhost{color:var(--err);border-color:var(--err);border-style:dashed;}
+    .badge[data-help]{cursor:help;}
+    .flagpop{position:absolute;z-index:60;max-width:22rem;padding:.55rem .7rem;
+      background:var(--panel);color:var(--ink);border:1px solid var(--hair);
+      border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.22);
+      font-size:.78rem;line-height:1.4;}
+    .flagpop b{font-family:var(--mono);margin-right:.3rem;}
     .badge.observed{color:var(--paper);background:var(--ok);border-color:var(--ok);}
     .badge.freesample{color:#6a4a86;border-color:#6a4a86;}
     @media (prefers-color-scheme: dark){ .badge.freesample{color:#b394d6;border-color:#b394d6;} }
@@ -155,7 +162,7 @@
 
     <h2 id="cand-h">Ranked candidates <span class="hint" id="cand-hint">the pipeline&rsquo;s ordering for this night &mdash; score/hr = P &times; V(z) &times; G &times; U per unit exposure on new nights (hover a score for the factor breakdown); older nights rank by the multiplicative merit</span></h2>
     <div class="tablewrap"><table>
-      <thead><tr><th>#</th><th>Object</th><th>RA / Dec</th><th>mag</th><th>&Delta;t (d)</th><th>z</th><th>pts</th><th class="meritcell" id="rankval-th">Merit</th><th>Flags</th></tr></thead>
+      <thead><tr><th>#</th><th>Object</th><th>RA / Dec</th><th>mag</th><th>&Delta;t (d)</th><th>z</th><th>pts</th><th class="meritcell" id="rankval-th">Merit</th><th title="hover or click a flag for what it means">Flags</th></tr></thead>
       <tbody id="candbody"></tbody></table></div>
     <button class="btn showall" id="showall" hidden></button>
 

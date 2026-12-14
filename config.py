@@ -87,8 +87,11 @@ class ScoreConfig:
     score = P x V(z) x G x U, computed ALONGSIDE the legacy merit (which stays
     in the outputs for continuity):
 
-      P  — usable-cosmology-Ia probability: w_prob x w_iaspec x w_lcq, where
-           w_lcq is a light-curve-quality factor from the SALT2 color error.
+      P  — usable-cosmology-Ia probability: w_prob x w_iaspec x w_lcq x
+           w_hostpos x w_cuts, where w_lcq is a light-curve-quality factor
+           from the SALT2 color error, w_hostpos docks a nuclear or
+           point-source host and w_cuts a SALT fit outside the cosmology
+           cuts or on a fit bound (both 2026-12-14).
       V  — Hubble-diagram sample value: inverse density of the already-observed
            (+ community prior) sample in Delta-z bins.
       G  — information gain from a spectrum: near-zero when the object is
@@ -156,6 +159,42 @@ class ScoreConfig:
     u_flat_rest_days: float = 5.0   # provisional
     u_tau_rest_days: float = 12.0   # provisional
     u_floor: float = 0.05           # provisional
+
+    # --- w_hostpos (part of P): where the transient sits on its host ---
+    # Added 2026-12-14 (Akum: "if it's something we'd exclude by hand, it
+    # belongs in the score"). The light-curve evidence in P cannot tell an
+    # AGN flicker from a SN over a few nights; the host can. Each warning
+    # multiplies P by its factor:
+    #   nuclear: offset < host_nuclear_norm_offset of the host's light radius
+    #            in that direction (host_norm_offset). The old 1" cut fired on
+    #            47% of spectroscopic SNe Ia on Dec 15; this one on 1 of 43.
+    #   point-source host: the Legacy Survey host is a PSF within
+    #            host_psf_max_arcsec (a quasar, AGN or star).
+    # A spectroscopically typed SN is exempt (the spectrum settles it);
+    # missing host data -> neutral 1.0. The 0.5s are a guess, not fitted:
+    # on Dec 15 they move AT 2026amdy from rank 4 to 35. Calibrate on
+    # classified objects across nights.
+    host_nuclear_norm_offset: float = 0.1
+    host_psf_max_arcsec: float = 0.3
+    host_nuclear_factor: float = 0.5    # provisional
+    host_psf_factor: float = 0.5        # provisional
+
+    # --- w_cuts (part of P): the SALT fit against the cosmology cuts ---
+    # Added 2026-12-14. No broker gives a Rubin P(Ia) that separates Ia from
+    # other SNe (Fink SN-vs-others AUC 0.46, ALeRCE Ia prob 0.49 on objects
+    # TNS typed after their run); the SALT fit does. On 60 such objects (40 Ia,
+    # 20 other SNe, 13 wide nights Jul-Dec): P(Ia) = 0.83 inside |x1| <= 3,
+    # |c| <= 0.3; 0.67 outside them; 0.33 when the fit sits on a bound of
+    # core.peak_fitting.fit_salt (x1 +-5, c +-0.5), which is the template
+    # failing rather than thin data (median 16 points either way). Factors
+    # are those purities relative to inside. Missing fit -> neutral 1.0.
+    # Replace with a broker P(Ia) once one runs on Rubin alerts.
+    cuts_x1_max: float = 3.0
+    cuts_c_max: float = 0.3
+    cuts_outside_factor: float = 0.8    # 0.67 / 0.83
+    cuts_railed_factor: float = 0.4     # 0.33 / 0.83
+    salt_x1_bound: float = 5.0          # fit_salt's bounds
+    salt_c_bound: float = 0.5
 
 
 # =============================================================================

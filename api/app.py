@@ -650,4 +650,17 @@ def _fold_observed_time(alloc: dict) -> dict:
 # ---------------------------------------------------------------------------
 _WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web")
 os.makedirs(_WEB_DIR, exist_ok=True)
-app.mount("/", StaticFiles(directory=_WEB_DIR, html=True), name="web")
+
+
+class _RevalidatingStatic(StaticFiles):
+    """Pages, scripts and styles with ``Cache-Control: no-cache``: the browser
+    keeps its copy but checks the ETag on every load (a 304 when unchanged).
+    Without it a browser could run the old app.js for hours after a deploy."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+app.mount("/", _RevalidatingStatic(directory=_WEB_DIR, html=True), name="web")

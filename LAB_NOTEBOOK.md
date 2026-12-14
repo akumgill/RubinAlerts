@@ -425,6 +425,88 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   column after Exp; the CSV export gains a `shorten_to` column and the print
   sheet "(late: 3x60s)". Local check: all 18 visits match the package run
   sheet, and the regenerated run sheet is byte-identical to it.
+- **Selection page: empty, no Rubin light curves, unexplained flags.** Empty
+  because nothing had uploaded the Dec 15 run (nights/dec15_replay/ut20261215,
+  the night the queue is staged from); prod's store is wiped by every deploy,
+  like the queue, so re-run `upload_selection_night.py` after each push.
+  The upload fetched light curves only for ZTF objects, so all 70 Rubin
+  candidates (every one of the top 18) showed "no photometry". Now Rubin
+  objects get Fink-LSST forced photometry averaged to one point per night and
+  band (inverse-variance flux mean, S/N >= 3); per-visit points hit the
+  150-point cap after one COSMOS night. Flags now explain themselves on hover
+  and on click (popover). Web files are served `Cache-Control: no-cache`: the
+  browser was running a stale selection.js after a restart.
+- **The nuclear flag says little as defined** (offset < 1" from the Legacy
+  Survey host centre): 47% of the 43 spectroscopic SNe Ia get it, 48% of the
+  unclassified, 73% of Rubin objects (median offset 0.34"; hosts at z ~ 0.25
+  are about 1" across). Normalized offset (`host_norm_offset`, offset over the
+  host's light radius) < 0.1 flags 1/43 SNe Ia and, in the top 25, exactly
+  three of the four objects vetting called doubtful or AGN-like (amdy,
+  171264332324667429, 171198427698823285); the fourth (171141216560218128) has
+  a point-source (PSF) host 0.07" away. One night, four objects: a candidate
+  rule, not a calibrated one. Akum chose it: the selection page now shows
+  "nuclear" for host_norm_offset < 0.1 and "point-source host" for a PSF host
+  within 0.3" (the upload carries host_norm_offset and host_tractor_type;
+  nights uploaded earlier show neither). Display only: the pipeline's
+  offset_class and its log warning still use 1". SN 2026alag (the warm-up,
+  spec Ia) and SN 2026aldg get "point-source host", 2 of the 43 SNe Ia.
+- Plan doc rev 329: "Why these targets" (rank -> staged -> scheduled table)
+  after the target list.
+- **Host position is now in the score** (Akum: "if it's something we want
+  to exclude in a filter, that should be factored into the score"). P =
+  w_prob x w_iaspec x w_lcq x w_hostpos; w_hostpos = 0.5 for nuclear
+  (host_norm_offset < 0.1), x 0.5 for a point-source host within 0.3",
+  spectroscopic SNe exempt (ScoreConfig.host_*; the 0.5s are a guess).
+  Replay of the Dec 15 snapshot (nights/dec15_hostpos): 15 docked; amdy 4 ->
+  36, 171264332324667429 7 -> 19, the two AGN-like objects 14/15 -> 30/31 (no
+  manual exclude needed). Top 25: amdy out, AT 2026akfw in. Staged locally
+  (--top 25, no --exclude): 19 visits, 14 SNe (+akfw at 03:12; amdy's COSMOS
+  slot goes to 171303963715960857), 6.34 h, no warnings. Not on prod; the
+  package and doc still describe the dec15_replay plan. Two low-ranked SALT
+  fits (amyx, alyf) differ between replays (fit noise).
+- **P barely measures "is it a Ia".** For Rubin, w_prob is Fink's SN-vs-other
+  score: 0.77-0.85 for 90% of untyped Rubin candidates; w_iaspec is 1.00 for
+  most of them and can only move P by +-20% by design. Among the 133 untyped
+  candidates, w_prob + w_iaspec explain ~6% of log score_rate variance; U
+  48%, V(z) 23%, w_lcq 13%, exposure 9%. The template tournament calls 41/43
+  spec Ia "Ia" but also 4/6 spec non-Ia (3 SN II, 1 Ic), so it does not
+  separate yet. SALT x1/c inside |x1| < 3, |c| < 0.3: 35/43 spec Ia; several
+  top-25 fits sit at the bounds. Proposed P = P(SN) x P(Ia|SN) x P(cuts|Ia)
+  x w_hostpos, calibrated on TNS-typed objects from the nightly runs.
+- **Calibration attempt -> no usable Ia proxy, and no Rubin labels.**
+  nights/nightly is EMPTY: the scheduled nightly selection never produced a
+  run. Archive used instead: 13 wide-mode nights (Jul 13, 15; Aug 10, 13-19;
+  Nov 11, 16; Dec 15 hostpos), 938 rows, 473 objects, labelled with the TNS
+  dump of Dec 13: 179 SN Ia, 42 other SNe, 2 TDE, all ZTF but ONE Rubin
+  object. Ia vs other SNe, objects typed only after their run (40 Ia / 20
+  non-Ia, no spectral info in the features), AUC: Fink SN-vs-others 0.46,
+  ALeRCE mean_ia_prob 0.49, template margin 0.53, w_iaspec 0.64, SALT
+  chi2/dof 0.69. Inside |x1| < 3, |c| < 0.3: 62% of Ia vs 25% of other SNe
+  (75% vs 21% on all labelled). Scripts: scratchpad calib_probe.py /
+  calib_auc.py (not in the repo).
+  Rubin brokers today: Fink LSST gives snnSnVsOthers (0.78 on 85 of amap's
+  112 alerts, 0.72 on most others: near-constant), CATS broad class 11
+  ("SN-like") only, earlySNIa on young objects only; ALeRCE no classes for
+  any of our 70 Rubin candidates; ANTARES has Rubin loci (lantern_xgboost,
+  SN_candies tags) but no Superphot+ typing on them. Akum: prefer a broker
+  P(Ia) to building our own. Fink trained SuperNNova/early-Ia models on
+  ELAsTiCC (Apr 2025 news); ask Fink whether an Ia-vs-non-Ia SuperNNova runs
+  on Rubin and ALeRCE when its LSST light-curve classifier goes live.
+- **SALT fit quality is now in the score (w_cuts).** P = w_prob x w_iaspec x
+  w_lcq x w_hostpos x w_cuts. From the calibration set (P(Ia) among labelled
+  SNe, objects typed after their run / all labelled): fit inside |x1| < 3,
+  |c| < 0.3: 0.83 (n=30) / 0.94 (n=144); outside but not on a fit bound:
+  0.67 (n=15) / 0.73 (n=45); railed on a bound (|x1| = 5 or |c| = 0.5): 0.33
+  (n=15) / 0.34 (n=32). Median n_points is 16 inside and outside, so railing
+  is not just thin data. w_cuts = 1.0 / 0.8 / 0.4 (ratios to the inside
+  group); no fit = 1.0 (ScoreConfig.cuts_*). Replay nights/dec15_cuts (both
+  w_hostpos and w_cuts): 0.4 on 63 candidates, 0.8 on 33, 1.0 on 93; 8 of 43
+  spec Ia docked. Top 25 vs the staged dec15_replay list: out go five railed
+  fits (amnv, 171202835379126344, amat, amam, 171303965909581826; now 39-53);
+  in come akwg, akfw, akmk, akgi, akzy. amdy 21, 171264332324667429 12; the
+  two AGN-like objects fall to 67/68. akzd (19) and allh (24) stay in despite
+  x1 = 5. Selection page shows w_host and w_cuts in the P breakdown. Suite:
+  577 passed. Not staged, not committed, not pushed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

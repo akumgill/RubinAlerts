@@ -755,13 +755,60 @@ def compute_e_east(ra_deg, lst_hours, config=None):
     return np.where(np.isfinite(ra_deg), e, 1.0)
 
 
+def compute_w_hostpos(host_norm_offset, host_tractor_type, host_offset_arcsec,
+                      tns_type=None, config=None):
+    """Host-position factor in P: x host_nuclear_factor when the transient
+    sits within host_nuclear_norm_offset of the host's light radius, x
+    host_psf_factor when the host is a point source (Tractor PSF) within
+    host_psf_max_arcsec. A spectroscopically typed SN is exempt; missing
+    values are neutral (1.0)."""
+    cfg = config or _score_config()
+    norm = np.atleast_1d(np.asarray(host_norm_offset, dtype=float))
+    off = np.atleast_1d(np.asarray(host_offset_arcsec, dtype=float))
+    ttype = np.atleast_1d(np.asarray(host_tractor_type, dtype=object))
+    with np.errstate(invalid='ignore'):
+        nuclear = np.isfinite(norm) & (norm < cfg.host_nuclear_norm_offset)
+        psf = (np.array([str(t).strip().upper() == 'PSF' for t in ttype])
+               & np.isfinite(off) & (off < cfg.host_psf_max_arcsec))
+    w = (np.where(nuclear, cfg.host_nuclear_factor, 1.0)
+         * np.where(psf, cfg.host_psf_factor, 1.0))
+    if tns_type is not None:
+        tt = np.atleast_1d(np.asarray(tns_type, dtype=object))
+        typed_sn = np.array([(not _is_missing_str(t)) and str(t).strip().startswith('SN')
+                             for t in tt])
+        w = np.where(typed_sn, 1.0, w)
+    return w.astype(float)
+
+
+def compute_w_cuts(salt_x1, salt_c, config=None):
+    """Cosmology-cut factor in P: 1.0 when the SALT fit is inside |x1| <=
+    cuts_x1_max and |c| <= cuts_c_max, cuts_railed_factor when x1 or c sits
+    on fit_salt's bound, cuts_outside_factor otherwise. No fit -> 1.0."""
+    cfg = config or _score_config()
+    x1 = np.atleast_1d(np.asarray(salt_x1, dtype=float))
+    c = np.atleast_1d(np.asarray(salt_c, dtype=float))
+    with np.errstate(invalid='ignore'):
+        fitted = np.isfinite(x1) & np.isfinite(c)
+        railed = ((np.abs(x1) >= cfg.salt_x1_bound - 0.01)
+                  | (np.abs(c) >= cfg.salt_c_bound - 0.001))
+        inside = (np.abs(x1) <= cfg.cuts_x1_max) & (np.abs(c) <= cfg.cuts_c_max)
+    w = np.where(inside, 1.0, np.where(railed, cfg.cuts_railed_factor,
+                                       cfg.cuts_outside_factor))
+    return np.where(fitted, w, 1.0).astype(float)
+
+
 def compute_score_breakdown(w_prob, w_iaspec, salt_c_err, tns_type, z_source,
                             delta_t, z, ledger_counts=None, config=None,
-                            ra=None, lst_hours=None):
+                            ra=None, lst_hours=None, host_norm_offset=None,
+                            host_tractor_type=None, host_offset_arcsec=None,
+                            salt_x1=None, salt_c=None):
     """The PI-approved score (2026-08-18) with every factor exposed.
 
     score = P x V(z) x G x U x E
-      P = w_prob x w_iaspec x w_lcq   (usable cosmology Ia)
+      P = w_prob x w_iaspec x w_lcq x w_hostpos x w_cuts   (usable
+          cosmology Ia; w_hostpos neutral unless host_norm_offset /
+          host_tractor_type / host_offset_arcsec are given, w_cuts unless
+          salt_x1 and salt_c are)
       V = sample-density value of the candidate's Delta-z bin
       G = information gain (spec-type / spec-z already known?)
       U = rest-frame deadline urgency
@@ -770,14 +817,28 @@ def compute_score_breakdown(w_prob, w_iaspec, salt_c_err, tns_type, z_source,
           omitted -> neutral 1.0
 
     Returns dict with 'score', 'p_usable', 'v_z', 'g_info', 'u_urgency',
-    'w_lcq', 'e_east' (all arrays). NaN w_prob/w_iaspec/delta_t propagate to
+    'w_lcq', 'e_east', 'w_hostpos', 'w_cuts' (all arrays). NaN w_prob/w_iaspec/delta_t propagate to
     NaN score, matching the merit convention for unrankable candidates.
     """
     cfg = config or _score_config()
     w_prob = np.asarray(w_prob, dtype=float)
     w_iaspec = np.asarray(w_iaspec, dtype=float)
     w_lcq = compute_w_lcq(salt_c_err, cfg)
-    p_usable = w_prob * w_iaspec * w_lcq
+    if host_norm_offset is None and host_tractor_type is None:
+        w_hostpos = np.ones_like(w_prob)
+    else:
+        n = len(np.atleast_1d(w_prob))
+        nan = np.full(n, np.nan)
+        w_hostpos = compute_w_hostpos(
+            nan if host_norm_offset is None else host_norm_offset,
+            np.full(n, None, dtype=object) if host_tractor_type is None else host_tractor_type,
+            nan if host_offset_arcsec is None else host_offset_arcsec,
+            tns_type, cfg)
+    if salt_x1 is None or salt_c is None:
+        w_cuts = np.ones_like(np.asarray(w_prob, dtype=float))
+    else:
+        w_cuts = compute_w_cuts(salt_x1, salt_c, cfg)
+    p_usable = w_prob * w_iaspec * w_lcq * w_hostpos * w_cuts
     v_z = compute_v_z(z, ledger_counts, cfg)
     g_info = compute_g_info(tns_type, z_source, cfg)
     u_urgency = compute_u_urgency(delta_t, z, cfg)
@@ -794,6 +855,8 @@ def compute_score_breakdown(w_prob, w_iaspec, salt_c_err, tns_type, z_source,
         'u_urgency': u_urgency,
         'w_lcq': w_lcq,
         'e_east': e_east,
+        'w_hostpos': w_hostpos,
+        'w_cuts': w_cuts,
     }
 
 

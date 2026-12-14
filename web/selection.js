@@ -104,21 +104,94 @@ async function loadObservedCoords() {
   } catch (e) { /* offline: no badges */ }
 }
 
+const NUCLEAR_NORM_OFFSET = 0.1;     // offset / host light radius
+const PSF_HOST_MAX_ARCSEC = 0.3;     // a point-source host this close
+const isNuclear = (c) => c.host_norm_offset != null && c.host_norm_offset < NUCLEAR_NORM_OFFSET;
+const isPsfHost = (c) => c.host_tractor_type === "PSF" &&
+  c.nuclear_offset_arcsec != null && c.nuclear_offset_arcsec < PSF_HOST_MAX_ARCSEC;
+
+// What each flag means. The same words show on hover (title) and in the
+// popover a click opens (touch screens have no hover).
+function flagHelp(kind, c) {
+  switch (kind) {
+    case "specia":
+      return "Spectroscopically classified as a SN Ia on TNS: a confirmed Ia, not a candidate.";
+    case "spectype":
+      return `Spectroscopically classified on TNS as ${c.tns_type}.`;
+    case "freesample":
+      return "Already spectroscopically typed and with a spectroscopic redshift, so it enters the cosmology sample without a follow-up slot (the score's G factor is 0.1 or less).";
+    case "nuclear":
+      return `At the centre of its host: ${fmt(c.nuclear_offset_arcsec, 2)}″ from the host's centre, ` +
+        `${fmt(c.host_norm_offset, 2)} of the host's light radius in that direction ` +
+        `(flagged below ${NUCLEAR_NORM_OFFSET}). A transient there can be an AGN flare or a ` +
+        "tidal disruption event rather than a supernova, so check that the light curve looks " +
+        "like a SN. Host from Legacy Survey DR10. A warning only: the score does not use it.";
+    case "psfhost":
+      return `The host is a point source in Legacy Survey DR10 and the transient is ` +
+        `${fmt(c.nuclear_offset_arcsec, 2)}″ from it. A point-like "host" is often a quasar, ` +
+        "an AGN or a star, so the variability may not be a supernova. A warning only: the " +
+        "score does not use it.";
+    case "sparse":
+      return `Only ${c.n_points} light-curve points (8 or fewer), so the fitted phase, peak and redshift are less certain.`;
+    default:
+      return "";
+  }
+}
+
+function badge(kind, label, c, help) {
+  const text = help || flagHelp(kind, c);
+  return `<span class="badge ${kind}" data-help="${esc(text)}" title="${esc(text)}">${esc(label)}</span>`;
+}
+
 function badges(c) {
   const out = [];
   const t = c.tns_type;
-  if (t === "SN Ia") out.push('<span class="badge specia">spec Ia</span>');
-  else if (t) out.push(`<span class="badge spectype">spec ${esc(t)}</span>`);
+  if (t === "SN Ia") out.push(badge("specia", "spec Ia", c));
+  else if (t) out.push(badge("spectype", `spec ${t}`, c));
   // g_info <= 0.1: already spec-typed AND spec-z'd -> the score's info-gain
   // factor marks it a "free" cosmology-sample entry (no follow-up slot needed)
-  if (c.g_info != null && c.g_info <= 0.1)
-    out.push('<span class="badge freesample" title="already spec-typed and spec-z’d — enters the cosmology sample without a slot">free sample</span>');
-  if (c.offset_class === "nuclear") out.push('<span class="badge nuclear">nuclear</span>');
-  if (c.n_points != null && c.n_points <= 8) out.push('<span class="badge sparse">sparse</span>');
+  if (c.g_info != null && c.g_info <= 0.1) out.push(badge("freesample", "free sample", c));
+  // Host-geometry flags (2026-12-14). The old "nuclear" (offset < 1″ from the
+  // host centre) fired on 47% of spectroscopic SNe Ia and 73% of Rubin
+  // objects: hosts at z ~ 0.25 are about 1″ across. Offset over the host's
+  // size < 0.1 fired on 1 of 43 SNe Ia on Dec 15; a point-source host is a
+  // separate warning. Nights uploaded before 2026-12-14 lack the fields.
+  if (isNuclear(c)) out.push(badge("nuclear", "nuclear", c));
+  if (isPsfHost(c)) out.push(badge("psfhost", "point-source host", c));
+  if (c.n_points != null && c.n_points <= 8) out.push(badge("sparse", "sparse", c));
   const obs = observedMatch(c);
-  if (obs) out.push(`<span class="badge observed" title="an ingested observation points within 1 arcmin (latest ${esc(obs.night_stamp)})">observed</span>`);
+  if (obs) out.push(badge("observed", "observed", c,
+    `An ingested observation points within 1 arcmin (latest ${obs.night_stamp}).`));
   return out.join("");
 }
+
+// Click a flag: a small popover with its meaning; click it again, click
+// elsewhere or press Escape to close.
+let FLAG_POP = null;
+function closeFlagPop() {
+  if (FLAG_POP) { FLAG_POP.pop.remove(); FLAG_POP = null; }
+}
+function toggleFlagPop(el) {
+  const same = FLAG_POP && FLAG_POP.el === el;
+  closeFlagPop();
+  if (same) return;
+  const pop = document.createElement("div");
+  pop.className = "flagpop";
+  pop.setAttribute("role", "tooltip");
+  pop.innerHTML = `<b>${esc(el.textContent)}</b> ${esc(el.dataset.help)}`;
+  document.body.appendChild(pop);
+  const r = el.getBoundingClientRect();
+  const w = pop.offsetWidth;
+  const left = Math.max(8, Math.min(r.left + window.scrollX,
+    window.scrollX + document.documentElement.clientWidth - w - 8));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${r.bottom + window.scrollY + 6}px`;
+  FLAG_POP = { el, pop };
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".badge[data-help]") && !e.target.closest(".flagpop")) closeFlagPop();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFlagPop(); });
 
 // ===================================================================
 // Boot / auth flow (mirrors app.js)
@@ -445,7 +518,13 @@ function scoreChain(c) {
   }
   let pCap = "chance this is a cosmology-usable Ia";
   if (c.w_lcq != null && c.w_lcq < 0.7) pCap += " · light-curve shape still poorly constrained";
-  const pSub = `= w_prob ${fmt(c.w_prob, 2)} × w_iaspec ${fmt(c.w_iaspec, 2)} × w_lcq ${fmt(c.w_lcq, 2)}`;
+  if (c.w_hostpos != null && c.w_hostpos < 1) pCap += " · docked for a nuclear or point-source host (see the flags)";
+  if (c.w_cuts != null && c.w_cuts < 1) pCap += c.w_cuts <= 0.5
+    ? " · SALT fit stuck on a bound (often not a Ia)"
+    : " · SALT fit outside the cosmology cuts (|x1| ≤ 3, |c| ≤ 0.3)";
+  const pSub = `= w_prob ${fmt(c.w_prob, 2)} × w_iaspec ${fmt(c.w_iaspec, 2)} × w_lcq ${fmt(c.w_lcq, 2)}` +
+    (c.w_hostpos != null ? ` × w_host ${fmt(c.w_hostpos, 2)}` : "") +
+    (c.w_cuts != null ? ` × w_cuts ${fmt(c.w_cuts, 2)}` : "");
   const vCap = c.v_z == null ? "" : (c.v_z >= 0.5
     ? "under-sampled redshift bin — high Hubble-diagram value"
     : "well-populated redshift bin — lower marginal sample value");
@@ -485,8 +564,10 @@ function factGrid(c) {
   add("rise time (d)", c.rise_time != null ? fmt(c.rise_time, 1) : null);
   add("template", c.template_best
     ? `${esc(c.template_best)}${c.template_margin != null ? " (margin " + fmt(c.template_margin, 2) + ")" : ""}` : null);
-  add("nuclear offset", c.nuclear_offset_arcsec != null
-    ? `${fmt(c.nuclear_offset_arcsec, 2)}″${c.offset_class ? " · " + esc(c.offset_class) : ""}`
+  add("host offset", c.nuclear_offset_arcsec != null
+    ? `${fmt(c.nuclear_offset_arcsec, 2)}″` +
+      (c.host_norm_offset != null ? ` · ${fmt(c.host_norm_offset, 2)} of the host's light radius` : "") +
+      (c.host_tractor_type ? ` · host type ${esc(c.host_tractor_type)}` : "")
     : (c.offset_class ? esc(c.offset_class) : null));
   add("host morphology", c.host_morphology ? esc(c.host_morphology) : null);
   add("SALT x1", c.salt_x1 != null ? fmt(c.salt_x1, 2) : null);
@@ -652,6 +733,7 @@ function renderCandidates() {
   $("rankval-th").textContent = useScore ? "score/hr" : "merit";
   const maxVal = Math.max(...cands.map((c) => valOf(c) || 0), 1e-9);
   const shown = SHOW_ALL ? cands : cands.slice(0, TOP_N);
+  closeFlagPop();
   $("candbody").innerHTML = shown.map((c, i) => {
     const coords = (c.ra != null && c.dec != null)
       ? `${toHMS(c.ra)} ${toDMS(c.dec)}` : "—";
@@ -662,7 +744,7 @@ function renderCandidates() {
     const pct = val != null ? Math.max(1, Math.round(100 * val / maxVal)) : 0;
     // factor breakdown tooltip on the score cell (P/V/G/U + w_lcq)
     const factors = useScore && (c.p_usable != null || c.v_z != null)
-      ? ` title="score = P×V×G×U×E · P=${fmt(c.p_usable, 2)} V=${fmt(c.v_z, 2)} G=${fmt(c.g_info, 2)} U=${fmt(c.u_urgency, 2)}${c.e_east != null ? ` E=${fmt(c.e_east, 2)}` : ""}${c.w_lcq != null ? ` (w_lcq=${fmt(c.w_lcq, 2)})` : ""}${c.score != null ? ` → score=${fmt(c.score, 2)}` : ""}"`
+      ? ` title="score = P×V×G×U×E · P=${fmt(c.p_usable, 2)} V=${fmt(c.v_z, 2)} G=${fmt(c.g_info, 2)} U=${fmt(c.u_urgency, 2)}${c.e_east != null ? ` E=${fmt(c.e_east, 2)}` : ""}${c.w_lcq != null ? ` (w_lcq=${fmt(c.w_lcq, 2)}${c.w_hostpos != null && c.w_hostpos < 1 ? ` w_host=${fmt(c.w_hostpos, 2)}` : ""}${c.w_cuts != null && c.w_cuts < 1 ? ` w_cuts=${fmt(c.w_cuts, 2)}` : ""})` : ""}${c.score != null ? ` → score=${fmt(c.score, 2)}` : ""}"`
       : "";
     const meritCell = val != null
       ? `<div class="meritbar"${factors}><span class="mv">${fmt(val, 2)}</span>
@@ -691,6 +773,9 @@ function renderCandidates() {
   // sources can be compared); clicks on links (TNS etc.) pass through untouched
   $("candbody").onclick = (e) => {
     if (e.target.closest("a")) return;
+    // a flag explains itself and does not open the row
+    const flag = e.target.closest(".badge[data-help]");
+    if (flag) { toggleFlagPop(flag); return; }
     // enqueue controls live inside the detail row — handle and stop there
     const enqBox = e.target.closest(".enqrow");
     if (enqBox) {

@@ -163,3 +163,15 @@ def test_login_cookie_auth(client):
     assert who.status_code == 200 and who.json()["program"] == "CfA-Stubbs"
     # wrong password rejected
     assert client.post("/login", data={"program": "UA", "password": "nope"}).status_code == 401
+
+
+def test_web_files_revalidate_so_a_deploy_is_seen(client):
+    """Pages and scripts carry Cache-Control: no-cache, so a browser checks
+    for a new app.js / selection.js on every load instead of running a stale
+    copy after a deploy; an unchanged file still comes back 304."""
+    for path in ("/", "/app.js", "/selection.js", "/styles.css"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    etag = client.get("/selection.js").headers["etag"]
+    assert client.get("/selection.js",
+                      headers={"If-None-Match": etag}).status_code == 304

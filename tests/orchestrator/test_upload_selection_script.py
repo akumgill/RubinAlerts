@@ -78,3 +78,48 @@ def test_attach_light_curves_skips_and_survives_failures():
     assert calls == ["ZTFok", "ZTFboom", "ZTFempty"]
     assert len(cands[0]["lc"]) == 2
     assert all("lc" not in c for c in cands[1:])
+
+
+def test_rubin_candidates_get_light_curves_too():
+    """Rubin-only candidates (diaObjectId, no ztf_oid) use the Rubin fetcher
+    and come back as one point per night and band: forced photometry where
+    present, inverse-variance mean flux, S/N >= 3. ZTF objects keep theirs."""
+    ztf_calls, lsst_calls = [], []
+
+    def ztf(oid):
+        ztf_calls.append(oid)
+        return _lc_df(2)
+
+    def lsst(did):
+        lsst_calls.append(did)
+        return pd.DataFrame({
+            # night 1: three r visits (forced) + a detection duplicate;
+            # night 2: one faint g visit (S/N 2: dropped)
+            "mjd": [61382.10, 61382.20, 61382.30, 61382.20, 61383.20],
+            "band": ["r", "r", "r", "r", "g"],
+            "flux": [1000.0, 1100.0, 900.0, 5000.0, 200.0],
+            "flux_err": [100.0, 100.0, 100.0, 50.0, 100.0],
+            "source": ["forced_phot"] * 3 + ["detection", "forced_phot"]})
+
+    cands = [{"diaObjectId": "171303965894901834", "ztf_oid": None},
+             {"diaObjectId": "ZTF26x", "ztf_oid": "ZTF26x"},
+             {"diaObjectId": None, "ztf_oid": None}]
+    upl.attach_light_curves(cands, fetcher=ztf, lsst_fetcher=lsst)
+    assert lsst_calls == ["171303965894901834"] and ztf_calls == ["ZTF26x"]
+    (mjd, mag, err, band), = cands[0]["lc"]
+    assert band == "r" and mjd == pytest.approx(61382.2)
+    assert mag == pytest.approx(-2.5 * np.log10(1000.0) + 31.4, abs=1e-3)
+    assert err == pytest.approx(1.0857 * (100 / 3 ** 0.5) / 1000, abs=1e-3)
+    assert len(cands[1]["lc"]) == 2 and "lc" not in cands[2]
+
+
+def test_upload_carries_the_host_geometry_behind_the_flags():
+    """The page's "nuclear" (offset < 0.1 of the host's light radius) and
+    "point-source host" flags need host_norm_offset and host_tractor_type."""
+    c = upl.parse_candidate({"diaObjectId": "1", "ra": "150.0", "dec": "2.0",
+                             "nuclear_offset_arcsec": "0.069",
+                             "host_norm_offset": "0.137",
+                             "host_tractor_type": "PSF"})
+    assert c["host_norm_offset"] == pytest.approx(0.137)
+    assert c["host_tractor_type"] == "PSF"
+    assert upl.parse_candidate({"diaObjectId": "2"})["host_norm_offset"] is None

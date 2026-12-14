@@ -127,6 +127,8 @@ def parse_candidate(row: dict) -> dict:
         "u_urgency": _f(row, "u_urgency"),
         "e_east": _f(row, "e_east"),
         "w_lcq": _f(row, "w_lcq"),
+        "w_hostpos": _f(row, "w_hostpos"),   # 2026-12-14; older CSVs -> null
+        "w_cuts": _f(row, "w_cuts"),         # 2026-12-14; older CSVs -> null
         "salt_c_err": _f(row, "salt_c_err"),
         "w_time": _f(row, "w_time"),
         "w_mag": _f(row, "w_mag"),
@@ -151,6 +153,11 @@ def parse_candidate(row: dict) -> dict:
         "surveys": _s(row, "surveys"),
         "brokers_detected": _s(row, "brokers_detected"),
         "offset_class": _s(row, "offset_class"),
+        # host geometry behind the page's flags (2026-12-14): offset over the
+        # host's light radius in that direction, and the host's Tractor type
+        # (PSF = a point source)
+        "host_norm_offset": _f(row, "host_norm_offset"),
+        "host_tractor_type": _s(row, "host_tractor_type"),
         "needs_classification": _b(row, "needs_classification"),
     }
 
@@ -175,7 +182,7 @@ def build_summary(candidates: list[dict]) -> dict:
 
 # ---------------------------------------------------------------------------
 # Light curves: ride in the payload (the deployed server has no nights/ dir).
-# Fetched per candidate from Fink's ZTF portal, compacted to
+# Fetched per candidate from Fink (ZTF portal or Fink-LSST), compacted to
 # [[mjd, mag, magerr, band], ...] rows.
 # ---------------------------------------------------------------------------
 LC_MAX_POINTS = 150
@@ -209,35 +216,95 @@ def compact_lc(df, max_points: int = LC_MAX_POINTS) -> list | None:
     return points[-max_points:]
 
 
-def attach_light_curves(candidates: list[dict], fetcher=None) -> None:
-    """Attach a compact ``lc`` field to each candidate with a ztf_oid.
+# Rubin photometry for the page: one point per night and band. A deep field
+# gets dozens of visits a night, so the most-recent-150 cap on raw visits kept
+# only the last night of a COSMOS object. Forced photometry (every visit,
+# detected or not) is used where Fink has it, else the detections; the
+# night's fluxes are averaged with inverse-variance weights, and a point is
+# kept at S/N >= 3 (mag_err <= 0.36).
+LSST_MIN_SNR = 3.0
+LSST_MAX_MAG_ERR = 2.5 / math.log(10) / LSST_MIN_SNR
 
-    ``fetcher(ztf_oid) -> DataFrame`` defaults to Fink's ZTF portal
-    (broker_clients.fink_ztf_client.FinkZTFClient.get_light_curve). A fetch
-    failure for one object never kills the upload — lc is omitted with a
-    warning. Candidates without a ztf_oid are skipped."""
-    if fetcher is None:
+
+def _lsst_nightly(df):
+    """Fink-LSST light curve (mjd, band, flux, flux_err in nJy, source) ->
+    one row per (night, band): weighted-mean flux as magnitude + error.
+    A night runs noon to noon UT (int(mjd - 0.5)), so a Chilean night is one
+    group. Rows without flux columns pass through, cut to S/N >= 3."""
+    if df is None or len(df) == 0:
+        return df
+    import pandas as pd
+    if not {"flux", "flux_err", "mjd", "band"} <= set(df.columns):
+        err = df["mag_err"].astype(float)
+        return df[err.notna() & (err <= LSST_MAX_MAG_ERR)]
+    d = df.copy()
+    if "source" in d.columns and (d["source"] == "forced_phot").any():
+        d = d[d["source"] == "forced_phot"]
+    d["flux"] = pd.to_numeric(d["flux"], errors="coerce")
+    d["flux_err"] = pd.to_numeric(d["flux_err"], errors="coerce")
+    d = d[d["flux"].notna() & (d["flux_err"] > 0)]
+    if d.empty:
+        return d
+    d["w"] = 1.0 / d["flux_err"] ** 2
+    d["night"] = (d["mjd"].astype(float) - 0.5).astype(int)
+    rows = []
+    for (_, band), g in d.groupby(["night", "band"]):
+        w = g["w"].sum()
+        flux = (g["flux"] * g["w"]).sum() / w
+        ferr = w ** -0.5
+        if flux <= 0 or flux / ferr < LSST_MIN_SNR:
+            continue
+        rows.append({"mjd": float((g["mjd"] * g["w"]).sum() / w), "band": band,
+                     "magnitude": -2.5 * math.log10(flux) + 31.4,
+                     "mag_err": 2.5 / math.log(10) * ferr / flux})
+    return pd.DataFrame(rows)
+
+
+def attach_light_curves(candidates: list[dict], fetcher=None,
+                        lsst_fetcher=None) -> None:
+    """Attach a compact ``lc`` field to each candidate.
+
+    ZTF objects (a ``ztf_oid``) use ``fetcher(ztf_oid) -> DataFrame``, by
+    default Fink's ZTF portal (FinkZTFClient.get_light_curve). Rubin objects
+    (a ``diaObjectId`` and no ``ztf_oid``) use ``lsst_fetcher(diaObjectId)``,
+    by default Fink-LSST photometry (FinkLSSTClient.get_light_curve)
+    averaged to one point per night and band, kept at S/N >= 3. Until 2026-12-14 only ZTF
+    objects were fetched, so every Rubin candidate showed "no photometry".
+    A fetch failure for one object never kills the upload: lc is omitted
+    with a warning."""
+    if fetcher is None or lsst_fetcher is None:
         sys.path.insert(0, _REPO)
+    if fetcher is None:
         from broker_clients.fink_ztf_client import FinkZTFClient
-        client = FinkZTFClient()
-        fetcher = client.get_light_curve
-    with_oid = [c for c in candidates if c.get("ztf_oid")]
-    logger.info("Fetching light curves for %d/%d candidates...",
-                len(with_oid), len(candidates))
+        fetcher = FinkZTFClient().get_light_curve
+    jobs = []
+    for c in candidates:
+        if c.get("ztf_oid"):
+            jobs.append((c, "ztf", c["ztf_oid"]))
+        elif c.get("diaObjectId"):
+            jobs.append((c, "lsst", c["diaObjectId"]))
+    if lsst_fetcher is None and any(kind == "lsst" for _, kind, _ in jobs):
+        from broker_clients.fink_client import FinkLSSTClient
+        lsst_client = FinkLSSTClient()
+        lsst_fetcher = lambda did: lsst_client.get_light_curve(str(did))
+    logger.info("Fetching light curves for %d/%d candidates (%d ZTF, %d Rubin)...",
+                len(jobs), len(candidates),
+                sum(k == "ztf" for _, k, _ in jobs),
+                sum(k == "lsst" for _, k, _ in jobs))
     n_ok = 0
-    for i, cand in enumerate(with_oid, 1):
+    for i, (cand, kind, oid) in enumerate(jobs, 1):
         try:
-            lc = compact_lc(fetcher(cand["ztf_oid"]))
+            df = fetcher(oid) if kind == "ztf" else _lsst_nightly(lsst_fetcher(oid))
+            lc = compact_lc(df)
         except Exception as e:
-            logger.warning("lc fetch failed for %s (%s); omitting",
-                           cand["ztf_oid"], e)
+            logger.warning("lc fetch failed for %s (%s); omitting", oid, e)
             lc = None
         if lc:
             cand["lc"] = lc
             n_ok += 1
-        if i % 20 == 0 or i == len(with_oid):
+        if i % 20 == 0 or i == len(jobs):
             logger.info("  light curves: %d/%d fetched (%d with data)",
-                        i, len(with_oid), n_ok)
+                        i, len(jobs), n_ok)
 
 
 def load_night(night_dir: str) -> NightPayload:

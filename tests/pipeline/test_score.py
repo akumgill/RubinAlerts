@@ -254,3 +254,59 @@ def test_score_breakdown_assembly_and_nan_propagation():
     assert sb['score'][0] < sb['score'][1]
     # NaN w_prob propagates to NaN score (merit convention)
     assert np.isnan(sb['score'][2])
+
+
+def test_w_hostpos_docks_nuclear_and_point_source_hosts():
+    """P is multiplied by host_nuclear_factor when the transient sits within
+    0.1 of its host's light radius, by host_psf_factor for a point-source
+    host within 0.3", both for AT 2026amdy; a spectroscopic SN is exempt and
+    missing host data is neutral."""
+    from core.magellan_planning import compute_w_hostpos
+    w = compute_w_hostpos(
+        host_norm_offset=[0.56, 0.094, 0.137, 0.094, np.nan, 0.05],
+        host_tractor_type=["SER", "SER", "PSF", "PSF", None, "SER"],
+        host_offset_arcsec=[0.47, 0.105, 0.069, 0.047, np.nan, 0.08],
+        tns_type=[None, None, None, None, None, "SN Ia"], config=CFG)
+    assert w.tolist() == pytest.approx([
+        1.0, CFG.host_nuclear_factor, CFG.host_psf_factor,
+        CFG.host_nuclear_factor * CFG.host_psf_factor, 1.0, 1.0])
+    # a point-source host farther than 0.3" is not docked
+    assert compute_w_hostpos([0.9], ["PSF"], [0.6], config=CFG).tolist() == [1.0]
+
+
+def test_score_breakdown_folds_w_hostpos_into_p():
+    common = dict(w_prob=[0.84, 0.84], w_iaspec=[1.0, 1.0], salt_c_err=[np.nan] * 2,
+                  tns_type=[None, None], z_source=[None, None],
+                  delta_t=[0.0, 0.0], z=[0.2, 0.2], config=CFG)
+    plain = compute_score_breakdown(**common)
+    assert plain["w_hostpos"].tolist() == [1.0, 1.0]
+    sb = compute_score_breakdown(**common, host_norm_offset=[0.5, 0.094],
+                                 host_tractor_type=["SER", "PSF"],
+                                 host_offset_arcsec=[0.4, 0.047])
+    assert sb["w_hostpos"][1] == pytest.approx(CFG.host_nuclear_factor * CFG.host_psf_factor)
+    assert sb["p_usable"][0] == pytest.approx(plain["p_usable"][0])
+    assert sb["score"][1] == pytest.approx(plain["score"][1] * sb["w_hostpos"][1])
+
+
+def test_w_cuts_inside_outside_and_on_a_fit_bound():
+    """SALT fit inside |x1| <= 3, |c| <= 0.3 -> 1.0; outside -> the outside
+    factor; x1 or c on fit_salt's bound (+-5, +-0.5) -> the railed factor;
+    no fit -> neutral."""
+    from core.magellan_planning import compute_w_cuts
+    w = compute_w_cuts(salt_x1=[1.07, 3.0, 3.21, 5.0, -0.58, 2.28, np.nan],
+                       salt_c=[0.15, 0.06, 0.0, 0.24, 0.5, 0.21, 0.1], config=CFG)
+    assert w.tolist() == pytest.approx([
+        1.0, 1.0, CFG.cuts_outside_factor, CFG.cuts_railed_factor,
+        CFG.cuts_railed_factor, 1.0, 1.0])
+    assert compute_w_cuts([0.0], [-0.35], config=CFG).tolist() == [CFG.cuts_outside_factor]
+
+
+def test_score_breakdown_folds_w_cuts_into_p():
+    common = dict(w_prob=[0.84, 0.84], w_iaspec=[1.0, 1.0], salt_c_err=[np.nan] * 2,
+                  tns_type=[None, None], z_source=[None, None],
+                  delta_t=[0.0, 0.0], z=[0.2, 0.2], config=CFG)
+    plain = compute_score_breakdown(**common)
+    assert plain["w_cuts"].tolist() == [1.0, 1.0]
+    sb = compute_score_breakdown(**common, salt_x1=[0.5, 5.0], salt_c=[0.0, 0.1])
+    assert sb["p_usable"][0] == pytest.approx(plain["p_usable"][0])
+    assert sb["p_usable"][1] == pytest.approx(plain["p_usable"][1] * CFG.cuts_railed_factor)

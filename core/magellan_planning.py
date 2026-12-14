@@ -1580,3 +1580,56 @@ def write_magellan_catalog(targets_df, output_path,
 
     logger.info("Wrote Magellan catalog: %s (%d targets)", output_path, len(df))
     return output_path
+
+
+# ---------------------------------------------------------------------------
+# Warm-up targets
+# ---------------------------------------------------------------------------
+# A few bright, spectroscopically confirmed SNe Ia observed first, to check the
+# setup (acquisition, guiding, exposure, reduction) on something certain before
+# the faint list. Akum, 2026-12-13: two or three bright ZTF SNe Ia, which the
+# score ranks low (z ~ 0.07 gives V(z) ~ 0.09).
+WARMUP_N = 3
+WARMUP_MAX_EXPOSURE_MIN = 10.5      # at the LLAMAS ETC floor (bright)
+WARMUP_DT_RANGE = (-10.0, 20.0)     # days from peak: a clear Ia spectrum
+WARMUP_MAX_AIRMASS = 1.8            # at evening twilight + 20 min
+
+
+def select_warmup_targets(df, obs_date, n=WARMUP_N,
+                          max_exposure_min=WARMUP_MAX_EXPOSURE_MIN,
+                          dt_range=WARMUP_DT_RANGE,
+                          max_airmass=WARMUP_MAX_AIRMASS, site=LAS_CAMPANAS):
+    """Index labels of up to ``n`` warm-up targets in ``df``.
+
+    Eligible: TNS type starting 'SN Ia', exposure_minutes <= max_exposure_min,
+    delta_t within dt_range, not already satisfied in the target ledger, and
+    airmass <= max_airmass 20 min after evening twilight. Lowest airmass then,
+    shortest exposure first. Empty list if none qualify.
+    """
+    if df is None or len(df) == 0 or n <= 0:
+        return []
+    tns = df.get('tns_type', pd.Series('', index=df.index)).fillna('').astype(str)
+    exp = pd.to_numeric(df.get('exposure_minutes'), errors='coerce')
+    dt = pd.to_numeric(df.get('delta_t'), errors='coerce')
+    ok = (tns.str.strip().str.startswith('SN Ia') & (exp <= max_exposure_min)
+          & dt.between(*dt_range))
+    if 'ledger_satisfied' in df.columns:
+        done = df['ledger_satisfied'].astype(str).str.strip().str.lower().isin(
+            ('true', '1', '1.0'))
+        ok &= ~done
+    sub = df[ok]
+    if len(sub) == 0:
+        return []
+    evening, _ = _get_twilight_times(obs_date, site=site)
+    if evening is None:
+        return []
+    t0 = evening + 20 * u.min
+    coords = SkyCoord(ra=pd.to_numeric(sub['ra']).values * u.deg,
+                      dec=pd.to_numeric(sub['dec']).values * u.deg)
+    alt = coords.transform_to(AltAz(obstime=t0, location=site)).alt.deg
+    airmass = np.where(alt > 5, 1.0 / np.sin(np.radians(np.maximum(alt, 5))),
+                       np.inf)
+    pick = pd.DataFrame({'airmass': airmass, 'exp': exp[ok].values},
+                        index=sub.index)
+    pick = pick[pick['airmass'] <= max_airmass].sort_values(['airmass', 'exp'])
+    return list(pick.index[:n])

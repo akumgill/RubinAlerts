@@ -794,8 +794,14 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     # primary). Demoted ones already joined ``eligible`` above and compete in
     # the greedy fill.
     mandatory_targets = [t for t in targets if _honored(t)]
+    # Warm-up targets ('warmup' tag) go first and as early as they can: they
+    # check the setup before the science list. Others in transit order.
+    def _is_warmup(t):
+        return 'warmup' in (getattr(t, 'keywords', None) or [])
     mandatory_targets.sort(
-        key=lambda t: t.transit_time.mjd if t.transit_time else float('inf'))
+        key=lambda t: (0, t.window_start.mjd if t.window_start else float('inf'))
+        if _is_warmup(t) else
+        (1, t.transit_time.mjd if t.transit_time else float('inf')))
     for t in mandatory_targets:
         # Physics gate: must have an observable window tonight.
         if t.window_start is None or t.window_end is None:
@@ -824,7 +830,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         if avail > 0 * u.minute and dur > avail:
             dur = avail
         transit = t.transit_time if t.transit_time is not None else win_start
-        start = transit - dur / 2
+        start = win_start if _is_warmup(t) else transit - dur / 2
         if start < win_start:
             start = win_start
         if start + dur > win_end:

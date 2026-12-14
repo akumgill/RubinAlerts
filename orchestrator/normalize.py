@@ -20,6 +20,15 @@ from .prioritizer import KEYWORD_WEIGHTS, OVERRIDE_KEYWORDS
 logger = logging.getLogger(__name__)
 
 
+def _has_override_token(raw) -> bool:
+    """True if a keywords cell holds an override token ('mandatory'/'override')."""
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return False
+    toks = {t.strip().lower().replace(' ', '_')
+            for t in re.split(r'[,;]', str(raw))}
+    return bool(toks & set(OVERRIDE_KEYWORDS))
+
+
 def parse_keywords(raw, target_name: str = '') -> tuple:
     """Parse a free-text ``keywords`` cell into structured, validated tags.
 
@@ -465,10 +474,17 @@ def load_from_rubinalerts(path: str, max_targets: int = 30,
         np.isfinite(df.get('ra', pd.Series(dtype=float))) &
         np.isfinite(df.get('dec', pd.Series(dtype=float)))
     )
+    finite = mask.copy()
     if 'merit' in df.columns:
         mask = mask & (df['merit'] > 0) & np.isfinite(df['merit'])
     elif 'merit_score' in df.columns:
         mask = mask & (df['merit_score'] > 0) & np.isfinite(df['merit_score'])
+    # Rows tagged mandatory/override (e.g. the pipeline's warm-up targets) are
+    # loaded whatever their merit or rank: the tag is a promise to schedule.
+    forced_all = (df['keywords'].map(_has_override_token)
+                  if 'keywords' in df.columns
+                  else pd.Series(False, index=df.index))
+    mask = mask | (forced_all & finite)
 
     all_rows = df
     df = df[mask].copy()
@@ -550,15 +566,17 @@ def load_from_rubinalerts(path: str, max_targets: int = 30,
         df = pd.concat([df[~done], df[done]])
     from core import funnel
     cut = df.iloc[max_targets:]
-    cut_done = done.reindex(cut.index).fillna(False).astype(bool)
+    forced_cut = forced_all.reindex(cut.index).fillna(False).astype(bool)
+    cut_done = done.reindex(cut.index).fillna(False).astype(bool) & ~forced_cut
     drops = {'merit <= 0 or no coordinates': all_rows[~mask],
-             f'ranked below {max_targets}': cut[~cut_done]}
+             f'ranked below {max_targets}': cut[~cut_done & ~forced_cut]}
     if cut_done.any():
         drops['already observed (ledger satisfied)'] = cut[cut_done]
+    df = pd.concat([df.head(max_targets), cut[forced_cut]])
     funnel.record(f'orchestrator: load top {max_targets} (finite RA/Dec, merit > 0)',
-                  df.head(max_targets), inp=all_rows, chain='orchestrator',
-                  drops=drops)
-    df = df.head(max_targets)
+                  df, inp=all_rows, chain='orchestrator', drops=drops,
+                  note=(f'{int(forced_cut.sum())} mandatory rows loaded from '
+                        f'below the cut' if forced_cut.any() else ''))
 
     # Resolve name column
     name_col = None

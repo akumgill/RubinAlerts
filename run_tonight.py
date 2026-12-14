@@ -3830,6 +3830,9 @@ def main():
     parser.add_argument('--fit-cap', type=int, default=WIDE_FIT_CAP,
                         help='Wide mode: max objects sent to photometry+fitting '
                              f'(default: {WIDE_FIT_CAP})')
+    parser.add_argument('--warmup', type=int, default=3,
+                        help='Bright TNS SNe Ia tagged mandatory and observed '
+                             'first to check the setup (default 3; 0 = none)')
     parser.add_argument('--replay', default=None, metavar='SNAPSHOT',
                         help='Rerun from the fit on with the candidates and '
                              'light curves frozen in an earlier run\'s '
@@ -4462,6 +4465,40 @@ def main():
                         int(done.sum()))
         except Exception as e:
             logger.warning("Target history annotation failed: %s", e)
+
+    # --- Step 6d: warm-up targets ---
+    # Two or three bright, spectroscopically confirmed SNe Ia, observed first to
+    # check the setup on something certain (Akum, 2026-12-13). Tagged
+    # 'mandatory; warmup': the orchestrator loads them whatever their rank and
+    # reserves them at the start of their window.
+    if args.warmup > 0 and len(summary) > 0:
+        from core.magellan_planning import select_warmup_targets
+        try:
+            picks = select_warmup_targets(summary, obs_date, n=args.warmup)
+        except Exception as e:
+            logger.warning("Warm-up selection failed: %s", e)
+            picks = []
+        summary['warmup'] = False
+        if 'keywords' not in summary.columns:
+            summary['keywords'] = ''
+        for i in picks:
+            summary.at[i, 'warmup'] = True
+            kw = str(summary.at[i, 'keywords'] or '').strip()
+            if kw.lower() == 'nan':
+                kw = ''
+            summary.at[i, 'keywords'] = '; '.join(
+                [k for k in (kw, 'mandatory', 'warmup') if k])
+        if picks:
+            for i in picks:
+                r = summary.loc[i]
+                logger.info("Warm-up: %s  %s  r~%.1f  dt=%+.0f d  %.0f min",
+                            r.get('object_id', r.get('diaObjectId')),
+                            r.get('tns_type', ''), r.get('peak_mag', np.nan),
+                            r.get('delta_t', np.nan),
+                            r.get('exposure_minutes', np.nan))
+        else:
+            logger.warning("Warm-up: no bright TNS SN Ia is up at the start of "
+                           "the night")
 
     # --- Step 7: Generate light curve plots ---
     plot_paths = generate_light_curve_plots(fit_results, lc_dir, summary)

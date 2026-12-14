@@ -82,6 +82,10 @@ KEYWORD_WEIGHTS = {
     'filler': -0.2,
     'low_priority': -0.3,
     'if_time': -0.2,
+    # Scheduling tag, no score weight: with 'mandatory', the planner reserves
+    # the target at the start of its window instead of at transit (the
+    # pipeline's setup-check targets, observed first).
+    'warmup': 0.0,
 }
 
 # Override ("non-negotiable") tags. These are NOT additive weights — they set

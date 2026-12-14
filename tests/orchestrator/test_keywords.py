@@ -131,3 +131,22 @@ def test_ingestion_override_keyword_sets_mandatory(tmp_path):
     assert t.keywords == []
     _, bd = compute_composite_score(t)
     assert bd['keyword_adj'] == 0.0
+
+
+def test_rubinalerts_load_keeps_mandatory_rows_below_the_cut(tmp_path):
+    """A row tagged mandatory (the pipeline's warm-ups) is loaded even when it
+    ranks below max_targets or has merit 0, and keeps its warmup tag."""
+    from orchestrator.normalize import load_from_rubinalerts
+    rows = [{'object_id': f't{i}', 'ra': 150.0, 'dec': -20.0,
+             'merit': 0.9 - 0.1 * i, 'keywords': ''} for i in range(4)]
+    rows.append({'object_id': 'warm', 'ra': 30.0, 'dec': -30.0,
+                 'merit': 0.0, 'keywords': 'mandatory; warmup'})
+    path = tmp_path / 'c.csv'
+    import pandas as pd
+    pd.DataFrame(rows).to_csv(path, index=False)
+    targets = load_from_rubinalerts(str(path), max_targets=2,
+                                    default_program='X')
+    by = {t.name: t for t in targets}
+    assert set(by) == {'t0', 't1', 'warm'}
+    assert by['warm'].mandatory is True
+    assert by['warm'].keywords == ['warmup']

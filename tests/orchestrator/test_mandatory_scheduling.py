@@ -144,3 +144,28 @@ def test_mandatory_takes_the_free_slot_before_a_conflict(monkeypatch):
     b = next(e for e in plan.scheduled if e.target.name == 'BLOCKER')
     assert e.end <= b.start                         # placed before the blocker
     assert e.start >= short.window_start
+
+
+def test_warmup_is_reserved_first_at_the_window_start(monkeypatch):
+    """A 'warmup' mandatory target goes at the start of its window, before
+    other mandatory targets' transit placement and the greedy fill."""
+    import orchestrator.planner as planner_mod
+    monkeypatch.setattr(planner_mod, '_get_airmass',
+                        lambda coord, time, location: 1.1)
+    evening, morning = calculate_twilight(DATE)
+    warm = _windowed_target('WARM', 20.0, -29.0, evening, morning,
+                            exp_min=10.0, priority=4, mandatory=True)
+    warm.keywords = ['warmup']
+    must = _windowed_target('MUST', 24.0, -29.0, evening, morning,
+                            exp_min=20.0, mandatory=True)
+    must.transit_time = evening + 10 * u.minute   # would take the start
+    rich = _windowed_target('RICH', 28.0, -29.0, evening, morning,
+                            exp_min=30.0, priority=1)
+    plan = create_schedule([rich, must, warm], evening, morning,
+                           moon_phase='dark',
+                           prioritizer_scores={'WARM': 1.0, 'MUST': 1.0,
+                                               'RICH': 1e4})
+    w = next(e for e in plan.scheduled if e.target.name == 'WARM')
+    assert abs((w.start - evening).to(u.minute).value) < 1.0
+    assert all(e.start >= w.start for e in plan.scheduled
+               if e.target.name in ('MUST', 'RICH'))

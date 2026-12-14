@@ -1,4 +1,10 @@
-# MAGNETS queue API — slim image with only the API + scheduling deps.
+# NOT WHAT PROD RUNS. The live service (MAGNETS-collab on Render) is a native
+# Python service built with `pip install -r requirements-api.txt` from a full
+# checkout of the repo; render.yaml records its settings. Nothing builds this
+# image and no test checks it. It is kept only as a starting point if the API
+# ever moves to a container host.
+#
+# MAGNETS queue API: slim image with only the API + scheduling deps.
 FROM python:3.12-slim
 
 # Astropy/pandas build wheels are prebuilt for slim; no compiler needed.
@@ -11,10 +17,8 @@ WORKDIR /app
 COPY requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt
 
-# Copy the pieces the API actually needs. core/ is included so the orchestrator's
-# guarded `from core.magellan_planning import RANKING_PROFILES` resolves; without
-# sncosmo/matplotlib installed that import fails and is caught (profile tau falls
-# back to the config default) — the scheduling path is unaffected.
+# Copy the pieces the API needs. The image leaves out utils/ and config.py,
+# which prod's checkout has.
 COPY api/ ./api/
 COPY orchestrator/ ./orchestrator/
 COPY core/ ./core/

@@ -1,47 +1,58 @@
-# Render blueprint for the MAGNETS queue API.
-# One Docker web service with a persistent disk for the SQLite database.
+# What the live MAGNETS queue service runs, as a Render blueprint.
+#
+# THE DASHBOARD IS THE SOURCE OF TRUTH. The live service, MAGNETS-collab
+# (https://magnets-collab.onrender.com), was created in the Render dashboard,
+# not from this file, and Render does not read this file for it. This file
+# copies the dashboard settings (Akum, 2026-12-14) so the repo says what prod
+# runs. If you change the service in the dashboard, change this file too.
+#
+# Prod is a NATIVE PYTHON service, not Docker (the Dockerfile is unused). It
+# deploys on every push to main of the fork (akumgill/RubinAlerts) and runs
+# from Render's checkout of the repo (/opt/render/project/src). The checkout
+# is complete, but the only packages are those in requirements-api.txt: no
+# scipy, sncosmo, iminuit, matplotlib or broker clients. Anything the API
+# imports has to work without them;
+# tests/orchestrator/test_prod_imports.py checks that against the
+# buildCommand below.
+#
+# PYTHON_VERSION is not set, so the service uses Render's default Python 3.
 #
 # SINGLE-PROCESS BY DESIGN: the service keeps an in-memory mirror of the queue,
 # an in-process dashboard cache, and one shared SQLite connection. These would
-# silently diverge across workers, so the service must run as ONE process (the
-# Dockerfile pins uvicorn --workers 1) and ONE instance. Do not scale workers
-# or instances up without moving that state to a shared store first.
+# silently diverge across workers, so the service must run as ONE process and
+# ONE instance. The start command gives uvicorn no --workers, so it runs one
+# worker unless WEB_CONCURRENCY is set. Do not scale workers or instances up
+# without moving that state to a shared store first.
 services:
   - type: web
-    name: magnets-queue-api
-    runtime: docker
-    dockerfilePath: ./Dockerfile
+    name: MAGNETS-collab
+    runtime: python
     plan: starter
+    buildCommand: pip install -r requirements-api.txt
+    startCommand: uvicorn api.app:app --host 0.0.0.0 --port $PORT
     numInstances: 1              # single-process invariant (see header)
     healthCheckPath: /healthz    # unauthenticated liveness probe
     disk:
-      name: queue-data
-      mountPath: /app/data      # DB_PATH=./data/queue.db lives here (persisted)
+      name: queue-data           # dashboard disk name not recorded
+      mountPath: /app/data       # the queue DB lives here and survives deploys
       sizeGB: 1
     envVars:
+      # Absolute path: the default ./data/queue.db resolves inside the repo
+      # checkout, next to the disk rather than on it, so every deploy would
+      # empty the queue. /healthz reports db_on_disk (true since 2026-12-14).
       - key: DB_PATH
-        value: ./data/queue.db
+        value: /app/data/queue.db
       - key: SEED_DEMO
-        value: "1"              # seed the Aug-7 demo on a fresh (empty) disk
+        value: "0"               # no demo LDSS3 seed on an empty DB
       - key: SESSION_SECRET
-        generateValue: true     # signed-cookie secret (also the prod signal:
-                                # with it set, an unset GROUPS_JSON fails closed)
-      - key: SECURE_COOKIES
-        value: "1"              # HTTPS-only session cookie (Render terminates TLS)
-      - key: DEFAULT_INSTRUMENT
-        value: "LDSS3"          # landing view = the seeded (Villar) instrument
-      # Group config: program -> {key, password}. Provide real credentials here
-      # in production. If GROUPS_JSON is unset the API falls back to the built-in
-      # demo groups (UA + CfA/Villar) so the seeded demo is immediately usable.
+        sync: false              # secret, set in the dashboard (signed-cookie
+                                 # key; with it set, an unset GROUPS_JSON
+                                 # fails closed)
       - key: GROUPS_JSON
-        sync: false             # set in the Render dashboard (secret)
-      # Demo-group credential overrides (used only when GROUPS_JSON is unset):
-      - key: UA_KEY
-        sync: false
-      - key: UA_PASSWORD
-        sync: false
-      - key: CFA_KEY
-        sync: false
-      - key: CFA_PASSWORD
-        sync: false
-      # PORT is injected by Render; the CMD honors ${PORT:-8000}.
+        sync: false              # secret, set in the dashboard:
+                                 # program -> {key, password}
+      # Not set on prod, so the code defaults apply: SECURE_COOKIES (0, the
+      # session cookie is not marked https-only), DEFAULT_INSTRUMENT (LDSS3),
+      # DEFAULT_DATE, SELECTION_PROGRAMS (CfA-Stubbs), MAGNETS_ALLOCATIONS
+      # (demo allocations written next to the DB). PORT and RENDER_GIT_COMMIT
+      # come from Render.

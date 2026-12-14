@@ -124,16 +124,16 @@ if os.environ.get("WARM_CACHE", "1") == "1":
 app = FastAPI(title="MAGNETS Target-Submission API", version="0.3")
 # Secure (HTTPS-only) session cookies in production (Render terminates TLS);
 # off by default so plain-HTTP local dev / TestClient still round-trips the
-# cookie. render.yaml sets SECURE_COOKIES=1.
+# cookie. Prod does not set SECURE_COOKIES (2026-12-14; see render.yaml).
 _SECURE_COOKIES = os.environ.get("SECURE_COOKIES", "0") == "1"
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET,
                    same_site="lax", https_only=_SECURE_COOKIES)
 
 
 # When this process started and which commit it runs (Render sets
-# RENDER_GIT_COMMIT). The queue lives in this process's disk with no persistent
-# volume, so a deploy starts empty: staging must come after "started" of the
-# live commit, and an unchanged "started" afterwards shows it stuck.
+# RENDER_GIT_COMMIT). Before prod had a persistent disk (Dec 14) a deploy
+# started with an empty queue, so staging had to come after "started" of the
+# live commit; an unchanged "started" afterwards shows a deploy stuck.
 _STARTED_UTC = __import__("datetime").datetime.now(
     __import__("datetime").timezone.utc).isoformat(timespec="seconds")
 
@@ -144,8 +144,9 @@ def healthz():
     commit and start time so a restage can be timed against a deploy.
 
     ``db_on_disk`` says whether the database's folder is a mount point. On
-    Render that is the persistent disk (added Dec 14); False means the queue
-    lives in the container and the next deploy or restart empties it."""
+    Render that is the persistent disk at /app/data (added Dec 14); False
+    means the DB is in the repo checkout and the next deploy or restart
+    empties it."""
     return {"ok": True,
             "commit": (os.environ.get("RENDER_GIT_COMMIT") or "")[:7] or None,
             "started": _STARTED_UTC,
@@ -272,7 +273,7 @@ def etc_suggest(request: Request, mag: float, band: str = "r",
         from core.snr_etc import (snr_exposure_minutes, MIN_EXPOSURE_MINUTES,
                                   MAX_EXPOSURE_MIN, DEFAULT_TARGET_SNR,
                                   DEFAULT_N_BIN)
-    except Exception as e:  # container without the ETC module/curve
+    except Exception as e:  # deployment without the ETC module/curve
         logger.warning("ETC unavailable: %s", e)
         raise HTTPException(503, "exposure calculator unavailable on this "
                                  "deployment — enter the exposure manually")

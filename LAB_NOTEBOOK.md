@@ -677,6 +677,29 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   - Morning order: rerun_compare --run (~08:30 Boston) -> restage if told
     -> sheet cutoff -> import --dry-run with the key (checks positions) ->
     import --replace [--promote ...] -> run_sheet + make_request_package.
+- **render.yaml and the docs now say what prod runs (Dec 14).** Dashboard
+  values from Akum: build `pip install -r requirements-api.txt`, start
+  `uvicorn api.app:app --host 0.0.0.0 --port $PORT`, health check /healthz,
+  env DB_PATH, GROUPS_JSON, SEED_DEMO, SESSION_SECRET and nothing else.
+  render.yaml is now that native Python service (MAGNETS-collab, starter, 1
+  instance, 1 GB disk at /app/data, DB_PATH=/app/data/queue.db,
+  SEED_DEMO=0), headed by a note that the dashboard is the source of truth
+  and Render does not read the file (the service was not made from it; the
+  old file was always Docker, magnets-queue-api). Dockerfile marked unused
+  and untested. docs/design/deployment-plan.md has a new §0 "What prod
+  runs"; stale prod comments fixed in api/app.py, core/__init__.py and
+  requirements-api.txt (comments only). test_container_imports.py is now
+  tests/orchestrator/test_prod_imports.py: it copies the git checkout
+  (tracked + untracked-not-ignored, so utils/ and config.py are there, as on
+  prod) and blocks every top-level import outside the stdlib, the checkout
+  and the installed dependency closure of render.yaml's buildCommand.
+  Checked in a scratch worktree: with the pre-3d253fa core/__init__ it fails
+  on matplotlib (alert_aggregator -> utils/plotting), as prod did; an API
+  module importing core.peak_fitting fails on scipy, which the old folder
+  model passed. Two dashboard settings left for Akum (a restart each): prod
+  has no SECURE_COOKIES, so the session cookie is not https-only; and the
+  start command has no --workers 1, so uvicorn takes WEB_CONCURRENCY if
+  Render sets it.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

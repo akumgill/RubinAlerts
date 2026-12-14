@@ -1,8 +1,10 @@
 # Pinned dependencies for the MAGNETS queue API + orchestrator SCHEDULING path
-# ONLY. Determined empirically: importing api.app and running plan_preview pulls
-# in astropy/pandas/numpy/pyyaml but NOT sncosmo/iminuit/scipy/matplotlib (the
-# one heavy import, core.magellan_planning's RANKING_PROFILES, is wrapped in
-# try/except in orchestrator.prioritizer and degrades gracefully when absent).
+# ONLY. This is everything prod has: the Render service's build command is
+# `pip install -r requirements-api.txt` (see render.yaml). Importing api.app
+# and running plan_preview pulls in astropy/pandas/numpy/pyyaml but NOT
+# sncosmo/iminuit/scipy/matplotlib, and must stay that way:
+# tests/orchestrator/test_prod_imports.py imports the API with only the
+# packages listed here.
 #
 # Web layer
 fastapi==0.141.1

@@ -2,9 +2,10 @@
 
 The package-level names below load on first use, not at import. Importing a
 light submodule (``core.snr_etc``, ``core.funnel``) must not drag in
-``alert_aggregator`` and the rest: those need ``utils/`` and pipeline-only
-packages that the API container (Dockerfile) does not ship, and an eager
-import here made every ``from core.<x> import ...`` fail on prod.
+``alert_aggregator`` and the rest: those need pipeline-only packages
+(scipy, matplotlib, ...) that prod does not install (Render installs only
+requirements-api.txt), and an eager import here made every
+``from core.<x> import ...`` fail on prod.
 """
 
 import importlib

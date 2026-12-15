@@ -81,3 +81,29 @@ def test_package_writes_the_run_sheet_from_the_same_plan(tmp_path):
     assert "host 1.7 arcsec away" in sheet
     # the re-plan line on the sheet points at the shared site
     assert "magnets-collab.onrender.com" in sheet
+
+
+def test_package_draws_one_airmass_chart_for_the_request_and_the_sheet(tmp_path):
+    """The request PDF shows the run sheet's airmass chart under its
+    timeline: one PNG in the package, named in both documents."""
+    import json
+    import pytest
+    pytest.importorskip("matplotlib")
+    plan = {"date": "2026-12-15", "tz_offset": "UTC-3",
+            "twilight_start": "01:12", "twilight_end": "08:03",
+            "timeline": [
+                {"target": "AT 2026akwc", "utc": "01:52-02:14", "tier": "P1",
+                 "ra": 41.0, "dec": -32.0, "mag": 22.6, "n_exp": 3,
+                 "exp_sec": 250, "exp_min": 12.5, "latest_start": "07:00"}],
+            "overflow": [], "standards": []}
+    pj = tmp_path / "plan.json"
+    pj.write_text(json.dumps(plan))
+    rc = _mod().main(["--date", "2026-12-15", "--plan-json", str(pj),
+                      "--meta", os.path.join(_REPO, "ref", "request_package_stubbs.yaml"),
+                      "--out-dir", str(tmp_path), "--no-finders", "--no-compile"])
+    assert rc == 0
+    pkg = tmp_path / "Stubbs_Magellan_1215_2026"
+    assert [p.name for p in pkg.glob("Airmass_*.png")] == ["Airmass_20261215.png"]
+    tex = (pkg / "LLAMAS_20261215_Stubbs.tex").read_text()
+    assert "{Airmass_20261215.png}" in tex
+    assert "Airmass_20261215.png" in (pkg / "RunSheet_20261215.md").read_text()

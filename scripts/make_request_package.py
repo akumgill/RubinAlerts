@@ -423,7 +423,16 @@ def main(argv=None) -> int:
             f"in {cat_name}. Standards carry Gaia proper motions in both.")
     else:
         meta["catalog_file"] = cat_name
-    tex = request_package([plan_to_night(plan, queue)], meta)
+    # the run sheet's airmass chart, drawn once from the same plan, also goes
+    # under the request's timeline
+    sheet_plan.setdefault("date", args.date)
+    run_sheet = _script("run_sheet")
+    chart = run_sheet.airmass_chart(sheet_plan, pkg,
+                                    "Airmass_" + args.date.replace("-", ""))
+    night = plan_to_night(plan, queue)
+    if chart:
+        night["airmass_chart"] = chart
+    tex = request_package([night], meta)
 
     base = f"{inst}_{args.date.replace('-', '')}_{pi}"
     tex_path = os.path.join(pkg, base + ".tex")
@@ -438,9 +447,9 @@ def main(argv=None) -> int:
     else:
         logger.warning("run sheet without per-target notes: pass --notes "
                        "<stage dir>/notes.yaml to fill its Note column")
-    sheet_rc, _ = _script("run_sheet").write_run_sheet(
+    sheet_rc, _ = run_sheet.write_run_sheet(
         sheet_plan, args.date, args.api, pkg, notes=notes,
-        pdf=not args.no_compile)
+        pdf=not args.no_compile, chart=chart)
 
     if args.no_compile:
         print(pkg)

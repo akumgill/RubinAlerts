@@ -291,6 +291,25 @@ def test_request_package_escapes_generated_names_but_not_authored_prose():
     assert tex.rstrip().endswith(r"\end{document}")
 
 
+def test_request_package_puts_a_nights_airmass_chart_under_its_timeline():
+    """The chart sits after the night's list, before Data Transfer, with
+    graphicx loaded; a night without one leaves the document as it was."""
+    from orchestrator.obsfiles import request_package
+    meta = {"pi": "Stubbs", "instrument": "LLAMAS", "contact_name": "A",
+            "contact_email": "a@b.c", "contact_phone": "1",
+            "science_program": "x", "catalog_file": "cat"}
+    targets = [{"name": "AT 2026akwc", "priority": "P1", "mag": 22.6,
+                "n_exp": 3, "exp_sec": 250}]
+    plain = request_package([{"date": "2026-12-15", "targets": targets}], meta)
+    assert "graphicx" not in plain and "includegraphics" not in plain
+    tex = request_package([{"date": "2026-12-15", "targets": targets,
+                            "airmass_chart": "Airmass_20261215.png"}], meta)
+    assert "\\usepackage{graphicx}" in tex
+    at = tex.index("{Airmass_20261215.png}")
+    assert tex.index("AT 2026akwc") < at < tex.index("\\section{Data Transfer}")
+    assert "Airmass of each target through the night" in tex
+
+
 def test_request_package_refuses_an_incomplete_submission():
     """An observing request goes out under the PI's name; a half-filled one is
     worse than an error."""

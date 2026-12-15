@@ -457,8 +457,12 @@ def request_package(nights: list, meta: dict) -> str:
 
         {"date": "2026-11-02",            # ISO; shown as "November 02, 2026"
          "label": "...",                  # optional subsection heading override
+         "airmass_chart": "Airmass_20261102.png",   # optional; next to the .tex
          "targets": [ {name, priority, mag, n_exp, exp_sec,
                        is_standard?, observations?: ["Spectrum: 3x900s", ...]} ]}
+
+    A night with an ``airmass_chart`` gets the chart under its timeline
+    (scripts/airmass_chart.py, the same file as the run sheet's last page).
 
     Content from ``meta`` is treated as AUTHORED LaTeX and passed through
     verbatim: it is prose the PI wrote, and it legitimately contains maths like
@@ -498,9 +502,11 @@ def request_package(nights: list, meta: dict) -> str:
     dates = [_pretty(n.get("date")) for n in nights]
     title_dates = dates[0] if len(dates) == 1 else f"{dates[0]} -- {dates[-1]}"
     inst = _tex_escape(meta["instrument"])
+    charts = any(n.get("airmass_chart") for n in nights)
 
     L = [
         "\\documentclass[a4paper]{article}",
+        *(["\\usepackage{graphicx}"] if charts else []),
         "\\usepackage[colorlinks=true, allcolors=blue]{hyperref}",
         "\\usepackage[a4paper,top=2cm,bottom=2cm,left=2cm,right=2cm,"
         "marginparwidth=1.75cm]{geometry}",
@@ -582,6 +588,18 @@ def request_package(nights: list, meta: dict) -> str:
         for r in night.get("targets", []):
             L += _target_block(r)
         L += ["\\end{itemize}", ""]
+        if night.get("airmass_chart"):
+            # not a float: it stays under its own night's list
+            L += ["\\begin{center}",
+                  "\\includegraphics[width=\\linewidth,height=0.8\\textheight,"
+                  "keepaspectratio]{" + night["airmass_chart"] + "}",
+                  "\\end{center}",
+                  "Airmass of each target through the night. The thick part "
+                  "of a line is the target's planned slot, and the thin line "
+                  "is the same target over the whole night. Grey lines are "
+                  "the white dwarf flux standards, red ones targets requested "
+                  "by other groups, and black dots the bright standards. The "
+                  "dotted line is the airmass limit.", ""]
 
     L += ["\\section{Data Transfer}",
           (meta.get(

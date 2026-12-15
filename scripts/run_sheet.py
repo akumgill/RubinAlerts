@@ -434,11 +434,13 @@ def airmass_chart(plan: dict, out_dir: str, stem: str) -> str | None:
 
 
 def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None,
-                    extra=(), pdf: bool = True) -> tuple:
+                    extra=(), pdf: bool = True, chart: str = None) -> tuple:
     """Write RunSheet_<YYYYMMDD>[_from<HHMM>].md into out_dir, and its PDF unless
     pdf is False or pdflatex is missing. Returns (exit code, the Markdown).
     make_request_package calls this with the plan it builds the request from,
-    so the package's run sheet and request PDF always show the same night."""
+    so the package's run sheet and request PDF always show the same night.
+    chart: an airmass chart already drawn in out_dir from this plan (the
+    request package's); without one, the sheet draws its own when pdf."""
     visits, backups = build_rows(plan, notes or {})
     # the re-plan line printed on the sheet is for the night: the shared site,
     # even when the sheet was made from a local copy
@@ -449,7 +451,8 @@ def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None
         stem += "_from" + plan["replanned_from"].replace(":", "")
     out = os.path.expanduser(out_dir)
     os.makedirs(out, exist_ok=True)
-    chart = airmass_chart(plan, out, stem.replace("RunSheet_", "Airmass_")) if pdf else None
+    if not chart and pdf:
+        chart = airmass_chart(plan, out, stem.replace("RunSheet_", "Airmass_"))
     md = render_markdown(plan, visits, backups, date, api, list(extra), chart)
     with open(os.path.join(out, stem + ".md"), "w") as f:
         f.write(md)

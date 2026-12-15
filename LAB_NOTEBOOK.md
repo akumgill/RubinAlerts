@@ -789,6 +789,11 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   writes Airmass_<date>.png beside the sheet whenever it builds the PDF, and
   the PDF gets it as its last page. Style: scripts/mplstyle.txt (Akum's).
   Tested that the chart's airmass is the planner's. 625 passed.
+  - In the request PDF too (Akum): make_request_package draws the chart once
+    and puts it under the night's Observing Timeline (before Data Transfer),
+    and hands the same PNG to the run sheet. A night given no chart leaves the
+    request as it was. 630 passed. Committed, not pushed: these scripts run on
+    the laptop, so a rebuild picks it up without a deploy.
 - **FOUND: the greedy order takes setting targets late.** AT2026akfw,
   171264332324667429 and AT2026allh are best at twilight (airmass 1.08-1.11,
   transit ~01:12-01:24 UT) but are planned 03:12-04:09 at 1.41-1.52, after

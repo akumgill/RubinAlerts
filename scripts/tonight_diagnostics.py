@@ -143,17 +143,19 @@ def sky_map(plan: dict, out_stem: str, label: str, date: str) -> list:
     ax.text(11.9, LCO_LAT + 1.2, "zenith (Dec $-29$)", fontsize=8, color=GREY,
             ha="left")
 
-    # calibrators: one star per star, its visit times in the label
+    # visit numbers are the run sheet's # column (its timeline order)
+    num = list(range(1, len(tl) + 1))
+    # calibrators: one star per star, all its visit numbers in the label
     cal = {}
-    for e, t in zip(tl, t0):
+    for e, t, k in zip(tl, t0, num):
         if is_calibrator(e["target"]):
-            cal.setdefault(short(e["target"]), []).append((e, t))
+            cal.setdefault(short(e["target"]), []).append((e, t, k))
     for i, (n, vs) in enumerate(cal.items()):
         e = vs[0][0]
         ax.scatter([ra_x(e["ra"])], [e["dec"]], marker="*", s=200,
                    color="#e6e6e6", edgecolors="k", linewidths=0.6, zorder=4)
-        times = ", ".join(v["utc"].split("-")[0] for v, _ in vs)
-        ax.annotate(_tex(f"{n}: {times}"), (ra_x(e["ra"]), e["dec"]),
+        ks = ", ".join(str(k) for _, _, k in vs)
+        ax.annotate(r"\textbf{%s}\ \ %s" % (ks, _tex(n)), (ra_x(e["ra"]), e["dec"]),
                     xytext=(10, -14 if i % 2 else 8),
                     textcoords="offset points", fontsize=8)
 
@@ -162,7 +164,7 @@ def sky_map(plan: dict, out_stem: str, label: str, date: str) -> list:
            "amnp": (8, 4, "left"), "alag": (8, 4, "left"),
            "akll": (8, 4, "left")}
     sc = None
-    for e, t in zip(tl, t0):
+    for e, t, k in zip(tl, t0, num):
         if is_calibrator(e["target"]):
             continue
         n = short(e["target"])
@@ -171,7 +173,7 @@ def sky_map(plan: dict, out_stem: str, label: str, date: str) -> list:
                         marker="D" if not e["target"].startswith(("AT", "SN"))
                         else "o")
         dx, dy, ha = off.get(n, (8, 4, "left"))
-        ax.annotate(_tex(f"{n} {e['utc'].split('-')[0]}"),
+        ax.annotate(r"\textbf{%d}\ \ %s" % (k, _tex(f"{n} {e['utc'].split('-')[0]}")),
                     (ra_x(e["ra"]), e["dec"]), xytext=(dx, dy),
                     textcoords="offset points", fontsize=9, ha=ha, zorder=6)
     cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax,
@@ -186,7 +188,7 @@ def sky_map(plan: dict, out_stem: str, label: str, date: str) -> list:
     ax.scatter([], [], s=70, marker="D", color=SCHED, edgecolors="k",
                linewidths=0.6, label="requests")
     ax.scatter([], [], s=160, marker="*", color="#e6e6e6", edgecolors="k",
-               linewidths=0.6, label="calibration stars (times listed)")
+               linewidths=0.6, label="calibration stars (every visit number)")
     lo = min([-0.5] + [x - 0.8 for x in list(ra) + mra])
     ax.set_xlim(12.5, lo)
     ax.set_ylim(-60, 30)
@@ -195,8 +197,9 @@ def sky_map(plan: dict, out_stem: str, label: str, date: str) -> list:
     ax.set_xticklabels([str(int(x % 24)) for x in xt])
     ax.set_xlabel("RA (h)")
     ax.set_ylabel("Dec (deg)")
-    ax.set_title(_tex(f"{label}, night of {date}: visits by start time "
-                      "(the grey line is the order)"), fontsize=11)
+    ax.set_title(_tex(f"{label}, night of {date}: bold numbers are the run "
+                      "sheet's visit order (the grey line joins them)"),
+                 fontsize=11)
     ax.legend(loc="lower left", fontsize=8)
     return _save(fig, out_stem)
 

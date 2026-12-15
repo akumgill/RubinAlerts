@@ -79,6 +79,11 @@ def test_commands_from_stage_settings_carry_no_key():
     assert cmds[2][2] is True                  # the run sheet's stdout is quiet
     s["no_upload"] = True
     assert [c[0] for c in rp.commands(s, "https://site")] == ["queue", "run sheet"]
+    assert "--reserve-p1" not in queue and "--snr-faint" not in queue
+    s.update(snr_element=30, snr_faint=10, reserve_p1=True)
+    queue = rp.commands(s, "https://site")[0][1]
+    assert queue[queue.index("--snr-faint") + 1] == "10"
+    assert "--reserve-p1" in queue
 
 
 def test_compare_reports_identical_and_differences():

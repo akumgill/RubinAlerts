@@ -198,3 +198,53 @@ def test_run_sheet_puts_a_twilight_visit_before_the_night(tmp_path):
         "(1.05-1.51) - too short a lever arm to fit extinction.", "other"])
     w = rs.add_pre_dark(warned, str(pre))["warnings"]
     assert w[0].endswith("widens it to 1.05-1.78.") and w[1] == "other"
+
+
+def test_tabletop_faint_snr_and_reserved_p1s(tmp_path):
+    """Dec 15 (Akum, Chris): S/N 30 for r < 20 and ~10 fainter, and the P1s
+    (best 2 of each phase class) placed before the greedy pass. Which SNe are
+    staged is still decided at S/N 30 for all; snr_faint only sets the
+    exposure of the fainter ones picked."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "tabletop_night", os.path.join(os.path.dirname(__file__), "..", "..",
+                                       "scripts", "tabletop_night.py"))
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    assert tt.snr_for(19.9, 30, 10) == 30
+    assert tt.snr_for(20.0, 30, 10) == 10
+    assert tt.snr_for(21.0, 30, None) == 30          # off by default
+    assert tt.snr_for(float("nan"), 30, 10) == 30    # unknown mag: the bright rule
+
+    from orchestrator.config import LLAMAS_CONFIG
+    nd = tmp_path / "ut20261215"
+    nd.mkdir()
+    # up in the Dec 15 sky; three early (one becomes P2), two mid
+    rows = [(-1, 19.0), (-1.5, 19.3), (-2, 19.6), (5, 19.2), (6, 19.8)]
+    pd.DataFrame([{"tns_name": f"AT 2026t{i:02d}", "ra": 50 + 5 * i,
+                   "dec": -30.0, "peak_mag": m, "delta_t": float(dt),
+                   "score_rate": 10 - i, "surveys": "Rubin", "keywords": ""}
+                  for i, (dt, m) in enumerate(rows)]).to_csv(
+        nd / "candidates.csv", index=False)
+
+    def stage(**kw):
+        items = tt.build_items(str(nd), "2026-12-15", 5, LLAMAS_CONFIG,
+                               warmups=False, phase_mix=2, snr_element=30,
+                               max_exposure=45, **kw)
+        return {i["name"]: i for i in items}
+
+    plain = stage()
+    both = stage(snr_faint=10, reserve_p1=True)
+    assert set(plain) == set(both)                   # same SNe staged
+    tiers = {n: i["priority"] for n, i in both.items()}
+    assert sorted(tiers.values()) == ["P1"] * 4 + ["P2"]
+    assert tiers["AT 2026t02"] == "P2"
+    for n, i in both.items():
+        assert i["reserved"] == (i["priority"] == "P1")
+        assert not plain[n]["reserved"]
+    faint = [n for n, i in both.items() if i["mag"] >= tt.FAINT_MAG]
+    assert faint                                     # t04 fades past r 20
+    for n in faint:
+        assert "for S/N 10 per" in both[n]["notes"]
+        assert both[n]["exposure_minutes"] < plain[n]["exposure_minutes"]
+    for n in set(both) - set(faint):
+        assert both[n]["exposure_minutes"] == plain[n]["exposure_minutes"]

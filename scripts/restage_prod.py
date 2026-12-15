@@ -143,9 +143,11 @@ def commands(s: dict, api: str, py: str = sys.executable) -> list:
              "--api", api, "--top", str(s.get("top", 25)), "--replace"]
     for flag in ("standards", "exclude", "bins", "min_ztf", "max_warmups",
                  "std_exposure_minutes", "extra", "phase_mix", "snr_element",
-                 "max_exposure"):
+                 "max_exposure", "snr_faint", "faint_mag"):
         if s.get(flag) not in (None, ""):
             stage += ["--" + flag.replace("_", "-"), str(s[flag])]
+    if s.get("reserve_p1"):
+        stage.append("--reserve-p1")
     out = [("queue", stage, False)]
     if not s.get("no_upload"):
         out.append(("selection page", [py, os.path.join(_HERE, "upload_selection_night.py"),

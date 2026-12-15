@@ -1082,6 +1082,33 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   darks; 900 s only for backup 2026anie. Acquisition column and rule 1: no
   FAST frames, check the target in the first SLOW frame. The site's plan
   table still shows the planner's split.
+- **2025amlc slot checked (Akum: far enough from moonset?).** Yes: the moon
+  is at -1.7 deg by 04:10 and 78 deg away; amlc is at its best airmass
+  (1.09-1.22 over 04:01-05:30). Later only costs airmass (1.54 by 07:00).
+- **Plans 1 and 2 replace plans A and B (Akum: "can we fit the P1s?").**
+  Plan A had 3 P2s in (akuu, akzd, alri) and 3 P1s as backups: amnp and amjw
+  (r 20.2-20.3) were staged at S/N 30, 3x580-610 s. Two staging options,
+  both client side (tabletop_night, restage_prod, stage.yaml):
+  `snr_faint: 10` (S/N 10 for r >= 20; which SNe are staged is still
+  decided at S/N 30 for all: at S/N 10 for selection too, flat r 21-22
+  objects crowded out the typed bright SNe and aklf) and `reserve_p1: true`
+  (the 6 P1s placed before the greedy pass; snr_faint alone only swapped
+  P1s for P1s). Plan 1 (nights/dec15_plan1_stage): alag, akll 5x200, amom
+  6x200, amnp 3x200, amlc 04:01-05:30, aklf 3x500, amjw 3x200, akwg 3x500,
+  every calibration leg; all 6 P1s, 5.68 h, 19 min idle before akwg (its
+  window opens 07:15). Plan 2 (nights/dec15_plan2_stage, + Conor's 2026adpo
+  3x1200 s): adpo is in the 10 deg zenith cone 02:13-03:27, so it goes
+  after amlc, 05:31-06:40, on the WDFS high leg's only slot (X 1.70-1.89 =
+  06:01-06:21); that leg is dropped (Chris: "overkill"); aklf is a backup.
+  Needs pin_plan2.py after the restage: the reserved pass orders by slack
+  over the whole window, so the P1s took 04:00-05:30 and amlc fell out; a
+  [UT] tag narrows the window, and amlc's must be >= 90 min (visit 89.2).
+  Both replay exactly from the plan A queue on the local server. Catalogue:
+  both use plan A's 27 names and positions, so the one on llamas1 stands.
+  Packets nights/dec15_package_plan{1,2}; sheet rows
+  nights/dec15_plan{1,2}_stage/sheet_rows_plan{1,2}.tsv (same 22 SNe).
+  Trap: swapping the local server's DB file under the running server mixed
+  two states (it holds its own view); stop it, copy, start.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

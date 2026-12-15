@@ -167,6 +167,52 @@ def _snap_entry(e) -> float:
     return n2 * (t2 + SLOW_READOUT_SEC) - n * (t + SLOW_READOUT_SEC)
 
 
+def _tops_up(e) -> bool:
+    """An SN of ours brighter than r 20 (requests and calibrators never)."""
+    mag = e.get("mag")
+    return ("requested_by" not in e and "@am" not in str(e.get("target"))
+            and isinstance(mag, (int, float)) and mag < 20
+            and (e.get("band") or "r") == "r"
+            and bool(e.get("n_exp")) and bool(e.get("exp_sec")))
+
+
+def _end_of(plan) -> float:
+    try:
+        return _noon_min(plan.get("twilight_end"))
+    except (ValueError, AttributeError, TypeError):
+        return float("inf")
+
+
+def _retime(timeline, deltas):
+    """[(new start, new end, latest start) per row], the rows that start late
+    [(name, start, latest)], and the night's new end, in minutes after noon.
+    A row starts at its planned time or when the one before ends; a science
+    row's latest start moves earlier by the time it gained (a calibration
+    leg's is the edge of its airmass bin: late beyond 5 min counts)."""
+    out, late, prev_end = [], [], None
+    for e, d in zip(timeline, deltas):
+        try:
+            s, _, en = (e.get("utc") or "").partition("-")
+            s_m, e_m = _noon_min(s), _noon_min(en)
+        except (ValueError, AttributeError):
+            out.append((None, None, None))
+            continue
+        new_s = s_m if prev_end is None else max(s_m, prev_end)
+        new_e = new_s + (e_m - s_m) % 1440 + d
+        prev_end = new_e
+        cal = "@am" in str(e.get("target"))
+        latest = None
+        if e.get("latest_start"):
+            try:
+                latest = _noon_min(e["latest_start"]) - (0 if cal else d)
+            except (ValueError, AttributeError):
+                latest = None
+        if latest is not None and new_s > latest + (5 if cal else 0.5):
+            late.append((e["target"], new_s, latest))
+        out.append((new_s, new_e, latest))
+    return out, late, (prev_end if prev_end is not None else float("-inf"))
+
+
 def snap_frames(plan: dict) -> dict:
     """``plan`` with our visits and backups on FRAME_TIMES. The timeline is
     re-timed for the change: a visit starts at its planned time or when the
@@ -177,37 +223,55 @@ def snap_frames(plan: dict) -> dict:
     import copy
     plan = copy.deepcopy(plan)
     warnings = list(plan.get("warnings") or [])
-    prev_end = None
-    for e in plan.get("timeline") or []:
-        delta = _snap_entry(e) / 60.0
-        try:
-            s, _, en = (e.get("utc") or "").partition("-")
-            s_m, e_m = _noon_min(s), _noon_min(en)
-        except (ValueError, AttributeError):
+    timeline = plan.get("timeline") or []
+    deltas = [_snap_entry(e) / 60.0 for e in timeline]
+    # Top up (Chris and Akum, Dec 15: S/N > 30 for r < 20, ~10 fainter): an
+    # SN of ours brighter than r 20 below S/N 30 gets more frames of its own
+    # time, but only when no later visit then starts late and no calibration
+    # leg moves; a request never.
+    base_times, base_late, base_end = _retime(timeline, deltas)
+    for i, e in enumerate(timeline):
+        if not _tops_up(e):
             continue
-        new_s = s_m if prev_end is None else max(s_m, prev_end)
-        new_e = new_s + (e_m - s_m) % 1440 + delta
+        n0, t = int(e["n_exp"]), float(e["exp_sec"])
+        n = n0
+        while (snr_value("science", e["mag"], n, t, e.get("moon_factor") or 1.0)
+               < TARGET_SNR_ELEMENT and n < n0 + 6):
+            n += 1
+        if n == n0:
+            continue
+        trial = list(deltas)
+        trial[i] += (n - n0) * (t + SLOW_READOUT_SEC) / 60.0
+        t_times, late, end_m = _retime(timeline, trial)
+        # an optional frame may not move a calibration leg at all
+        cal_moved = any(
+            "@am" in str(r.get("target")) and a[0] is not None
+            and a[0] > b[0] + 0.5
+            for r, a, b in zip(timeline, t_times, base_times))
+        if (not cal_moved and {x[0] for x in late} <= {x[0] for x in base_late}
+                and end_m <= max(base_end, _end_of(plan))):
+            deltas = trial
+            e.update(n_exp=n, exp_min=round(n * t / 60.0, 2))
+            e["topped_up"] = n - n0
+    times, late, prev_end = _retime(timeline, deltas)
+    for e, d, (new_s, new_e, latest) in zip(timeline, deltas, times):
+        if new_s is None:
+            continue
         e["utc"] = f"{_noon_hhmm(new_s)}-{_noon_hhmm(new_e)}"
         if "slot_min" in e and e["slot_min"] is not None:
-            e["slot_min"] = round(float(e["slot_min"]) + delta, 1)
-        prev_end = new_e
-        cal = "@am" in str(e.get("target"))
-        if e.get("latest_start"):
-            try:
-                latest = _noon_min(e["latest_start"]) - (0 if cal else delta)
-            except (ValueError, AttributeError):
-                continue
+            e["slot_min"] = round(float(e["slot_min"]) + d, 1)
+        if latest is not None:
             e["latest_start"] = _noon_hhmm(latest)
-            if new_s > latest + (5 if cal else 0.5):
-                warnings.append(
-                    f"{e['target']}: starts {_noon_hhmm(new_s)}, after its "
-                    f"latest start {_noon_hhmm(latest)}, once frames are "
-                    "standard. Skip it or shorten the visit before it.")
+    for name, new_s, latest in late:
+        warnings.append(
+            f"{name}: starts {_noon_hhmm(new_s)}, after its latest start "
+            f"{_noon_hhmm(latest)}, once frames are standard. Skip it or "
+            "shorten the visit before it.")
     end = plan.get("twilight_end")
     if prev_end is not None and end:
-        late = prev_end - _noon_min(end)
-        if late > 0.5:
-            warnings.append(f"With standard frames the night runs {late:.0f} "
+        over = prev_end - _noon_min(end)
+        if over > 0.5:
+            warnings.append(f"With standard frames the night runs {over:.0f} "
                             f"min past {end} UT: drop the last science target.")
     # a request runs as asked or not at all (Akum, Dec 15): one whose frame
     # time has no darks is not a backup, and is flagged if scheduled
@@ -244,22 +308,32 @@ def snap_frames(plan: dict) -> dict:
     return plan
 
 
-def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> str:
-    """Estimated S/N per spectral resolution element for a visit, in dark
-    sky: an SN from the staging ETC at its planned time divided by the moon's
-    stretch (the stretch only keeps the dark-sky S/N), a calibration star
-    from Chris's S/N 30 table. '--' when the magnitude is unknown."""
+def snr_value(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> float:
+    """Estimated S/N per spectral resolution element for a visit, as Chris's
+    ETC counts it: an SN from the staging ETC at its planned time divided by
+    the moon's stretch (the stretch only keeps the dark-sky S/N), a
+    calibration star from Chris's S/N 30 table; both are for one exposure,
+    so the read noise of the other frames is taken off (ETC sky and read
+    noise per fibre). nan when unknown."""
     if not (n_exp and exp_sec):
-        return "--"
+        return float("nan")
     sec = float(n_exp) * float(exp_sec)
     snr = (star_element_snr(mag, sec) if kind == "wdfs"
            else element_snr(mag, sec / 60.0 / max(1.0, moon_factor or 1.0)))
+    return snr * math.sqrt((ETC_SKY_E_PER_S * sec + ETC_READ_VAR)
+                           / (ETC_SKY_E_PER_S * sec + float(n_exp) * ETC_READ_VAR))
+
+
+def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> str:
+    """snr_value as '~N', '--' when unknown."""
+    snr = snr_value(kind, mag, n_exp, exp_sec, moon_factor)
     return "--" if snr != snr else f"~{snr:.0f}"
 
 
-SNR_NOTE = ("S/N: estimated per spectral resolution element, dark sky "
-            f"(our SNe are staged to {TARGET_SNR_ELEMENT:g}; requests run as "
-            "asked). Chris's ETC, Dec 15.")
+SNR_NOTE = ("S/N: estimated per spectral resolution element by Chris's ETC "
+            "(read noise of every frame counted; the ETC leaves out the "
+            "source's own photon noise). Agreed Dec 15: >30 for r < 20, "
+            "~10 fainter; requests run as asked.")
 
 
 # --- plan access ------------------------------------------------------------
@@ -470,6 +544,8 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
                             e.get("moon_factor") or 1.0),
             "acq": acquisition_note(kind, mag, band),
             "note": "; ".join(x for x in (
+                (f"{e['topped_up']} more frame{'s' if e['topped_up'] > 1 else ''}"
+                 f" for S/N {TARGET_SNR_ELEMENT:g}" if e.get("topped_up") else ""),
                 (f"exposure x{e['moon_factor']:.2f} for the moon"
                  if (e.get("moon_factor") or 1.0) > 1.02 else ""),
                 notes.get(name) or e.get("request_note", "")) if x),

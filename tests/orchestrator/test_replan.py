@@ -186,10 +186,13 @@ def test_run_sheet_shows_snr_and_no_shorten_column():
                            "vmag": 11.52}]}
     visits, _ = build_rows(plan)
     assert all("shorten" not in v for v in visits)
+    # one-exposure S/N, less the read noise of the other frames (ETC model)
+    from scripts.run_sheet import ETC_SKY_E_PER_S as b, ETC_READ_VAR as rv
+    rn = lambda n, sec: ((b * sec + rv) / (b * sec + n * rv)) ** 0.5
     assert [v["snr"] for v in visits] == [
-        f"~{element_snr(17.6, 10.0):.0f}",
-        f"~{element_snr(20.0, 30.0 / 1.2):.0f}",
-        f"~{star_element_snr(18.2, 600):.0f}", "--"]
+        f"~{element_snr(17.6, 10.0) * rn(3, 600):.0f}",
+        f"~{element_snr(20.0, 30.0 / 1.2) * rn(3, 1800):.0f}",
+        f"~{star_element_snr(18.2, 600) * rn(3, 600):.0f}", "--"]
     head = " ".join(_header(plan, "2026-12-15", visits))
     assert "per spectral resolution element" in head
     assert "Reserve if running late" not in head
@@ -262,6 +265,33 @@ def test_run_sheet_snaps_our_frames_to_the_standard_times():
                                  dict(plan["timeline"][2])])
     assert any("after its latest start" in w
                for w in snap_frames(tight)["warnings"])
+
+
+def test_snap_tops_up_bright_sns_to_snr_30_only_when_it_fits():
+    """Dec 15 (Chris and Akum): S/N > 30 for r < 20, ~10 fainter. An SN of
+    ours under r 20 and under S/N 30 gets more frames of its own time when
+    nothing later starts late; not when a calibration leg would; a request
+    never (it runs as asked)."""
+    from scripts.run_sheet import snap_frames, snr_value
+    sn = {"utc": "05:30-05:50", "target": "AT 2026alri", "tier": "P2",
+          "mag": 19.1, "n_exp": 3, "exp_sec": 200, "latest_start": "07:19"}
+    assert snr_value("science", 19.1, 3, 200) < 30 <= snr_value("science", 19.1, 4, 200)
+    wd = {"utc": "06:01-06:21", "target": "WDFS0238-36@am1.7-1.89",
+          "mag": 18.2, "n_exp": 3, "exp_sec": 200, "latest_start": "06:05"}
+    base = {"twilight_end": "08:03", "warnings": [], "overflow": []}
+    out = snap_frames(dict(base, timeline=[dict(sn), dict(wd)]))
+    a, w = out["timeline"]
+    assert (a["n_exp"], a["exp_sec"], a["topped_up"]) == (4, 200, 1)
+    assert a["utc"] == "05:30-05:54" and w["utc"] == "06:01-06:21"
+    # no room: the WDFS leg right behind would start late, so no top-up
+    tight = snap_frames(dict(base, timeline=[
+        dict(sn), dict(wd, utc="05:50-06:10", latest_start="05:52")]))
+    assert tight["timeline"][0]["n_exp"] == 3 and not tight["warnings"]
+    # r 20 and fainter, or a request: never topped up
+    for row in (dict(sn, mag=20.3, n_exp=3, exp_sec=500),
+                dict(sn, requested_by="Conor")):
+        got = snap_frames(dict(base, timeline=[row, dict(wd)]))["timeline"][0]
+        assert got["n_exp"] == 3 and "topped_up" not in got
 
 
 def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():

@@ -1070,7 +1070,15 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   schedules one. Re-plan path dry-run on the local server (from 03:30): all
   frames standard, anie out. The catalogue went up through LCO's portal;
   the GUI reads /home/llamas-admin/images/catalogs on llamas1, so check it
-  in the Catalog tab at the start of the night. The header lists the frame times for the
+  in the Catalog tab at the start of the night.
+- **Agreed with Chris: S/N > 30 for r < 20, ~10 fainter; requests as asked.**
+  The S/N column now counts every frame's read noise (ETC model). Plan A:
+  alag 32, akzd 32, aklf 30, akwg 30, alri 27 -> 31 (snap_frames tops up an
+  r < 20 SN of ours when nothing later starts late and no calibration leg
+  moves: alri took a 4th 200 s frame in the gap before the 06:01 WDFS leg).
+  amom 26 and akuu 28 stay: a frame more would push extinction legs 12-17
+  min out of their bins. Extinction star 3x30 s reads ~18 per element (read
+  noise dominates 30 s frames). Sheet rows regenerated (alri 4x200s). The header lists the frame times for the
   darks; 900 s only for backup 2026anie. Acquisition column and rule 1: no
   FAST frames, check the target in the first SLOW frame. The site's plan
   table still shows the planner's split.

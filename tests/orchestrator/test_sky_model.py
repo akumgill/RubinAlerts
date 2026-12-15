@@ -3,6 +3,8 @@ the [UT hh:mm-hh:mm] notes tag, and reserved visits placed where they cost
 least (Chris Stubbs, 2026-12-15)."""
 import math
 
+import pytest
+
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import AltAz, SkyCoord, get_body
@@ -145,3 +147,35 @@ def test_moon_penalty_follows_the_llamas_etc():
     assert abs(ratio(18.09) - 1.21) < 0.06
     assert abs(ratio(19.08) - 1.27) < 0.06
     assert 1.25 < ratio(22.5) < 1.45
+
+
+def test_moon_steers_a_faint_request_without_stretching_it():
+    """Someone else's request keeps the exposure they asked for; the moon
+    counts against a faint one in the greedy score instead (Akum, Dec 15).
+    Two P2 requests side by side, 47 deg from a 38% moon at the start of
+    the night: the faint one sits a hair higher, so on airmass alone it goes
+    first. With the moon it waits and the bright one takes the moonlit
+    slot. Neither exposure changes."""
+    ev, mo = calculate_twilight(DATE)
+
+    def req(name, ra, mag):
+        return Target(name=name, ra_deg=ra, dec_deg=-45.0, mag=mag,
+                      priority=2, exposure_minutes=20.0,
+                      keywords=["asked_exposure"], moon_constraint="any")
+
+    def first(cfg):
+        ts = [req("FAINT", 10.05, 23.0), req("BRIGHT", 10.0, 15.0)]
+        plan = create_schedule(compute_observability(ts, ev, mo, cfg), ev, mo,
+                               moon_phase="grey", config=cfg)
+        order = sorted(plan.scheduled, key=lambda e: e.start.mjd)
+        return order, {e.target.name: e for e in order}
+
+    order, _ = first(LLAMASConfig(reorder_for_airmass=False,
+                                  moon_scaled_exposures=False))
+    assert order[0].target.name == "FAINT"          # airmass alone
+    order, by = first(LLAMASConfig(reorder_for_airmass=False))
+    assert order[0].target.name == "BRIGHT"         # the moon decides
+    for e in by.values():      # as asked; only the end-of-night padding adds
+        assert e.moon_factor == 1.0
+        assert (e.n_exp * e.exp_sec / 60 - float(e.padding_minutes)
+                == pytest.approx(20.0, abs=0.1))

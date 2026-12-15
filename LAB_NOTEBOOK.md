@@ -950,6 +950,16 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   (zero-weight keyword, like `warmup`) and the planner leaves it alone.
   A ledger test's 30-min bound now scales with the moon factor. 641
   passed, 4 skipped.
+- **The moon steers a request instead of stretching it (Akum).** In the
+  greedy score a request's airmass becomes the airmass at which the visit
+  would cost what the moon costs it, X * f**(1/1.2). A faint request under
+  a bright moon scores as if low in the sky; a bright one barely moves. Same
+  weight as airmass, so it orders within a tier and never jumps one. The
+  reserved pass (cheapest-sky slot) and the reorder (never into moonlight
+  for f = 1) already did this for requests. Test: two P2 requests side by
+  side 47 deg from the moon, the faint one a hair higher; airmass alone
+  takes it first, the moon takes the bright one first; neither exposure
+  changes. Tonight's local plan identical. 642 passed, 4 skipped.
 - **Our rows for the group sheet** (Chris: so people see we have a plan):
   nights/dec15_cuts_stage/sheet_rows_ours.tsv, tab-separated in the tab's
   column order, for Akum to paste. No Sheets editor connector here.

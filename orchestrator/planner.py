@@ -1207,25 +1207,51 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     moon_cap = float(getattr(config, 'moon_exposure_max_factor', 2.0))
     _moon_ratio_cache = {}
 
-    def _moon_scaled(t, start, exp_min):
-        """(exposure, factor): ``t``'s dark-sky exposure scaled by what the
-        moon costs over a visit starting at ``start`` (capped)."""
-        # A person's request keeps the exposure they asked for (2026anie's
-        # 3 x 900 s stays 3 x 900 s); the moon scales only our own targets.
-        if (not moon_scaled or _own_band(t) or not math.isfinite(exp_min)
-                or 'asked_exposure' in (getattr(t, 'keywords', None) or [])):
-            return exp_min, 1.0
+    def _asked(t):
+        return 'asked_exposure' in (getattr(t, 'keywords', None) or [])
+
+    def _moon_cost(t, start, exp_min, grow=True):
+        """What the moon costs ``t`` over a visit starting at ``start``: the
+        visit's mean of (sky with moon / without), >= 1, capped. With
+        ``grow`` the visit is the stretched one (a longer visit sees a
+        different moon); without, it is ``exp_min`` as given."""
+        if not moon_scaled or _own_band(t) or not math.isfinite(exp_min):
+            return 1.0
         R = _moon_ratio_cache.get(t.name)
         if R is None:
             R = _moon_ratio_cache[t.name] = _moon_ratio(t, grid, config)
         i0 = max(0, int(round((start - evening).to_value(u.min))))
         f = 1.0
-        for _ in range(2):        # a longer visit sees a different moon
+        for _ in range(2 if grow else 1):
             n = int(math.ceil(exp_min * f + config.visit_overhead_minutes))
             seg = R[i0:i0 + n + 1]
             f = float(np.mean(seg)) if len(seg) else 1.0
             f = min(max(f, 1.0), moon_cap)
+        return f
+
+    def _moon_scaled(t, start, exp_min):
+        """(exposure, factor): ``t``'s dark-sky exposure scaled by what the
+        moon costs over a visit starting at ``start`` (capped). A person's
+        request keeps the exposure they asked for (2026anie's 3 x 900 s stays
+        3 x 900 s); the moon scales only our own targets, and counts against
+        a request in the greedy score instead (``_moon_airmass``)."""
+        if _asked(t):
+            return exp_min, 1.0
+        f = _moon_cost(t, start, exp_min)
         return exp_min * f, f
+
+    moon_x_exp = 1.0 / float(getattr(config, 'airmass_time_exponent', 1.2) or 1.2)
+
+    def _moon_airmass(t, start, exp_min, am):
+        """Airmass for the greedy score. For a request (exposure kept as
+        asked) it is the airmass at which the visit would cost what the moon
+        costs it, am * f**(1/1.2): a faint request under a bright moon scores
+        as if low in the sky, a bright one barely moves. Same weight as
+        airmass, so it orders targets within a tier and never jumps one.
+        Our own targets pay the moon in exposure, so they keep plain am."""
+        if not _asked(t):
+            return am
+        return am * _moon_cost(t, start, exp_min, grow=False) ** moon_x_exp
 
     def _cheapest_slot(t, dur, win_start, win_end, preferred, warmup):
         """Start (Time) of the free slot in [win_start, win_end] where ``t``
@@ -1539,7 +1565,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                 value = (5 - t.priority) * 100
             if at_risk and value > 0:
                 value *= risk_mult
-            score = value - am * 10 - slew_pen + density + balance
+            score = (value - _moon_airmass(t, current, exp_min, am) * 10
+                     - slew_pen + density + balance)
             if over_band:
                 # feasible but over the fairness band: only eligible if no
                 # within-band candidate exists this slot

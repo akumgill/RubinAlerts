@@ -970,6 +970,31 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
 - **Our rows for the group sheet** (Chris: so people see we have a plan):
   nights/dec15_cuts_stage/sheet_rows_ours.tsv, tab-separated in the tab's
   column order, for Akum to paste. No Sheets editor connector here.
+  Superseded by sheet_rows_ranked.tsv: all 24 staged SNe that are up
+  tonight (2026alsq and 2026amjx never reach airmass 1.6), Plan A's 9 first
+  at sheet priority 1/2, then 15 backups at 4; note column "Stubbs rank N
+  of 24". The importer skips them (already queued), so no duplicates.
+- **Packets name each calibration star's role (5f9b65a, local).**
+  BB060432-365105 is the extinction star (5 visits); WDFS0238-36 is the
+  flux standard (zenith and high airmass). The packet and run sheet had
+  "bright flux standard" and "WDFS leg". Same commit: a held request whose
+  window is shorter than its visit is left out, not cut (Plan B had
+  2026anie at 3x890 s). 643 passed, 4 skipped.
+- **Transcript check on "overkill" (meeting 35:13).** Chris said it of the
+  flux calibrator ("close to zenith and over at two airmasses also"); the
+  extinction star is the "hit it four or five times" at 21:14. So the WDFS
+  high leg is his. Dropping it frees 16 min; Akum to decide.
+- **Plan B (Conor's two as real targets), nights/dec15_planB_stage/.**
+  2026anie 03:08 (3x900 s), 2026adpo 04:14 (3x1200 s), 2025amlc 05:41-07:11
+  (4x1200 s, airmass to 1.65), each pinned by a [UT] tag
+  (pin_requests.py); calibrators re-timed around them. Two traps: a new
+  airmass_max posts a NEW queue entry (the queue keys on position and
+  airmass range), so the pin script now withdraws the old one; and extinction
+  visit 4 at 07:08 sat on the end of 2025amlc's slot (the reserved pass
+  places least-slack first, lowest airmass), so its tag opens at 07:12.
+  Science 5.97 h, but only 3 of our SNe (alag, akzd, amap). Packets:
+  nights/dec15_package_planA/ (rebuilt with the labels) and
+  nights/dec15_package_planB/, both from saved previews, 29 finders each.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

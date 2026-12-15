@@ -1123,6 +1123,24 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   7 of ours have a catalogue z (alag TNS 0.070, aklf 0.075, akwg 0.118 NED
   host); amom, amnp, amjw, akll have none (SALT z exists but akll and amjw
   are railed). Written to nights/dec15_plan{1,2}_stage/diagnostics/.
+- **Run sheet S/N now has the moon and airmass in it; akll 7 x 200 s.**
+  Found: reserved visits get moon_factor 1.0 (the planner moon-scales only
+  the greedy pass), so the sheet's S/N for every Plan 1 visit was dark sky
+  at airmass 1.2. run_sheet.add_sky_factors (end of snap_frames) gives
+  each science visit `sky_moon` and `sky_airmass` over its actual UT from
+  orchestrator/sky.py, against the ETC's dark sky at X 1.2, averaged as
+  S/N^2 adds. Display only: frames and top-ups unchanged. Plan 1 S/N
+  (before -> after): alag 32->33 (moon x1.23, X 1.03 x0.76), akll 27->22
+  at 5 frames (moon 31 deg, x1.44), amom 31->33, amnp 15->16, amlc 12->13,
+  aklf 30->27 (X 1.3), amjw 15->12 (X 1.46), akwg 30->24 (X 1.4-1.6).
+  Caveat: Chris's ETC itself only applies extinction for airmass (a few %);
+  sky brightening with X (KS91) and seeing ~X^0.6 are our model, and real
+  seeing will swing S/N more than either. New `--frames "NAME=NxT"` in
+  run_sheet.py and make_request_package.py (FRAME_TIMES only; a request is
+  refused): Plan 1 packet rebuilt with akll 7 x 200 s (S/N ~26), WDFS
+  02:18-02:38, BB #6 at its latest start 02:38. Old files in
+  nights/dec15_plan1_stage/packet_before_akll7x200/. The queue still says
+  akll 3 x 290 s (the planner's split); the sheet and catalog say 7 x 200.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

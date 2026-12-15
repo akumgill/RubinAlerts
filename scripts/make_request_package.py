@@ -332,6 +332,11 @@ def main(argv=None) -> int:
                     "sheet's Note column, e.g. nights/dec15_cuts_stage/notes.yaml")
     ap.add_argument("--pre-dark", help="YAML list of twilight visits made "
                     "before the planner's night (see run_sheet.add_pre_dark)")
+    ap.add_argument("--frames", action="append", default=[],
+                    metavar="NAME=NxT",
+                    help="set a visit of ours to N frames of T s, e.g. "
+                         "'AT 2026akll=7x200' (repeat for more): see "
+                         "run_sheet.snap_frames. The queue is not changed.")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-compile", action="store_true",
                     help="write the .tex files but do not run pdflatex")
@@ -366,7 +371,12 @@ def main(argv=None) -> int:
         return 2
     # twilight visits before the planner's night, in both outputs
     rs = _script("run_sheet")
-    plan = rs.snap_frames(rs.add_pre_dark(plan, args.pre_dark))
+    try:
+        frames = rs.parse_frames(args.frames)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return 2
+    plan = rs.snap_frames(rs.add_pre_dark(plan, args.pre_dark), frames)
     # the run sheet is made from this same answer, untouched, so it and the
     # request show the same night
     import copy

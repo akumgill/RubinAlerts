@@ -294,6 +294,79 @@ def test_snap_tops_up_bright_sns_to_snr_30_only_when_it_fits():
         assert got["n_exp"] == 3 and "topped_up" not in got
 
 
+def test_run_sheet_frames_by_hand_and_snr_for_the_moon_and_airmass():
+    """Dec 15, Plan 1: akll is 31 deg from a 39% moon, and the planner keeps
+    the moon out of a reserved visit's exposure, so the sheet's S/N was the
+    dark-sky one. The S/N column now takes each science visit's moon and
+    airmass from the planner's sky model, against the ETC's dark sky at
+    airmass 1.2; frames set by hand (akll 7 x 200 s) re-time the sheet; a
+    request keeps what was asked."""
+    from scripts.run_sheet import (snap_frames, parse_frames, build_rows,
+                                   snr_value)
+    assert parse_frames(["AT 2026akll=7x200", "SN X = 4 x 500"]) == {
+        "AT 2026akll": (7, 200.0), "SN X": (4, 500.0)}
+    for bad in ("AT 2026akll=7x290", "AT 2026akll", "=3x200"):
+        with pytest.raises(ValueError):
+            parse_frames([bad])
+    sci = {"tier": "P1", "reserved": True, "moon_factor": 1.0}
+    plan = {"date": DATE, "tz_offset": "UTC-3", "twilight_start": "01:12",
+            "twilight_end": "08:03", "warnings": [], "overflow": [],
+            "timeline": [
+                dict(sci, utc="01:41-02:09", target="AT 2026akll", mag=19.5,
+                     ra=11.1689, dec=-11.9637, n_exp=5, exp_sec=200,
+                     latest_start="02:50"),
+                {"utc": "02:17-02:37", "target": "WDFS0238-36@am1.0-1.2",
+                 "ra": 39.604, "dec": -36.0398, "mag": 18.2, "n_exp": 3,
+                 "exp_sec": 200, "latest_start": "04:03"},
+                {"utc": "02:38-02:49", "target": "BB060432-365105@am1.15-1.25",
+                 "ra": 91.1335, "dec": -36.8516, "mag": 17.4, "n_exp": 3,
+                 "exp_sec": 30, "latest_start": "02:38"},
+                dict(sci, utc="02:57-03:30", target="AT 2026amom", mag=19.4,
+                     ra=61.7606, dec=-48.5876, n_exp=6, exp_sec=200,
+                     latest_start="06:49"),
+                dict(sci, utc="04:01-05:30", target="2025amlc", mag=22.8,
+                     ra=58.766, dec=-49.2119, n_exp=4, exp_sec=1200,
+                     requested_by="Wenkai", latest_start="05:41"),
+                dict(sci, utc="05:30-06:04", target="AT 2026aklf", mag=19.9,
+                     ra=124.2837, dec=4.204, n_exp=3, exp_sec=500,
+                     latest_start="07:28")]}
+    out = snap_frames(plan, {"AT 2026akll": (7, 200.0),
+                             "2025amlc": (5, 1200.0), "SN gone": (3, 200.0)})
+    akll, wd, bb, amom, amlc, aklf = out["timeline"]
+    # two more 200 s frames (+8.9 min with readout): WDFS follows on and the
+    # extinction leg still starts at its latest start, so no warning
+    assert (akll["n_exp"], akll["exp_sec"]) == (7, 200)
+    assert akll["frames_set"] == "5 x 200 s" and "topped_up" not in akll
+    assert akll["utc"] == "01:41-02:18" and akll["latest_start"] == "02:41"
+    assert wd["utc"] == "02:18-02:38" and bb["utc"] == "02:38-02:49"
+    assert not any("latest start" in w for w in out["warnings"])
+    assert (amlc["n_exp"], amlc["exp_sec"]) == (4, 1200)
+    assert any(w.startswith("2025amlc: a request runs as asked")
+               for w in out["warnings"])
+    assert any("SN gone, which is not on the plan" in w
+               for w in out["warnings"])
+    # the moon: akll pays ~x1.4 at 31 deg; aklf has it set
+    assert 1.35 < akll["sky_moon"] < 1.55 and 30 < akll["moon_sep"] < 32
+    assert aklf["sky_moon"] == 1.0 and aklf["moon_sep"] is None
+    # airmass against the ETC's 1.2: amom near the zenith is cheaper, aklf at
+    # 1.3 dearer, akll at 1.2 about even
+    assert amom["sky_airmass"] < 0.85 < 1.1 < aklf["sky_airmass"]
+    assert 0.95 < akll["sky_airmass"] < 1.1
+    assert "sky_moon" not in wd and "sky_moon" not in bb
+    visits, _ = build_rows(out, {})
+    row = {v["name"]: v for v in visits}
+    want = snr_value("science", 19.5, 7, 200, akll["sky_moon"],
+                     akll["sky_airmass"])
+    assert row["AT 2026akll"]["snr"] == f"~{want:.0f}"
+    assert want < snr_value("science", 19.5, 7, 200)
+    assert row["AT 2026akll"]["observe"] == "7 x 200 s"
+    assert "was 5 x 200 s" in row["AT 2026akll"]["note"]
+    assert "moon 31 deg away" in row["AT 2026akll"]["note"]
+    assert "moon" not in row["AT 2026aklf"]["note"]
+    # the input is untouched
+    assert plan["timeline"][0]["n_exp"] == 5 and "sky_moon" not in plan["timeline"][0]
+
+
 def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():
     """P0 is now an interrupt: a P0 science target is not a warm-up. Plans
     carry a ``warmup`` flag; one without it (before Dec 14) still reads P0 as

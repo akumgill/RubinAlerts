@@ -167,10 +167,38 @@ def _snap_entry(e) -> float:
     return n2 * (t2 + SLOW_READOUT_SEC) - n * (t + SLOW_READOUT_SEC)
 
 
+def _set_frames(e, n, t) -> float:
+    """Give one timeline row ``n`` frames of ``t`` s in place (a frame count
+    set by hand, e.g. near the moon); seconds of shutter-plus-readout added."""
+    n0, t0 = int(e["n_exp"]), float(e["exp_sec"])
+    e.update(n_exp=int(n), exp_sec=t, exp_min=round(n * t / 60.0, 2),
+             standard_frames=True, frames_set=f"{n0} x {t0:g} s")
+    return n * (t + SLOW_READOUT_SEC) - n0 * (t0 + SLOW_READOUT_SEC)
+
+
+def parse_frames(specs) -> dict:
+    """{name: (n, t)} from 'NAME=NxT' strings, e.g. 'AT 2026akll=7x200'.
+    T must be one of FRAME_TIMES (the darks)."""
+    out = {}
+    for spec in specs or []:
+        name, _, frames = str(spec).rpartition("=")
+        m = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+(?:\.\d+)?)\s*", frames)
+        if not (name.strip() and m):
+            raise ValueError(f"--frames wants NAME=NxT, got {spec!r}")
+        n, t = int(m.group(1)), float(m.group(2))
+        if n < 1 or t not in FRAME_TIMES:
+            raise ValueError(f"--frames {spec!r}: frames of "
+                             f"{'/'.join(str(x) for x in FRAME_TIMES)} s only "
+                             "(the darks)")
+        out[name.strip()] = (n, t)
+    return out
+
+
 def _tops_up(e) -> bool:
     """An SN of ours brighter than r 20 (requests and calibrators never)."""
     mag = e.get("mag")
     return ("requested_by" not in e and "@am" not in str(e.get("target"))
+            and not e.get("frames_set")
             and isinstance(mag, (int, float)) and mag < 20
             and (e.get("band") or "r") == "r"
             and bool(e.get("n_exp")) and bool(e.get("exp_sec")))
@@ -213,18 +241,36 @@ def _retime(timeline, deltas):
     return out, late, (prev_end if prev_end is not None else float("-inf"))
 
 
-def snap_frames(plan: dict) -> dict:
+def snap_frames(plan: dict, frames: dict = None) -> dict:
     """``plan`` with our visits and backups on FRAME_TIMES. The timeline is
     re-timed for the change: a visit starts at its planned time or when the
     one before ends, whichever is later; a science visit's latest start moves
     earlier by any time it gained. Warns when a visit then starts past its
     latest start or the night runs past dark. Adds ``frame_times`` (the
-    exposure times the visits use, and those only a backup needs)."""
+    exposure times the visits use, and those only a backup needs).
+
+    ``frames`` ({name: (n, t)}, parse_frames) sets a visit of ours to n
+    frames of t s, re-timed the same way (Dec 15: akll 7 x 200 s, its moon
+    31 deg away); a request keeps what was asked. Last, each science visit
+    gets its moon and airmass for the S/N column (add_sky_factors)."""
     import copy
     plan = copy.deepcopy(plan)
     warnings = list(plan.get("warnings") or [])
     timeline = plan.get("timeline") or []
-    deltas = [_snap_entry(e) / 60.0 for e in timeline]
+    frames = dict(frames or {})
+    deltas = []
+    for e in timeline:
+        want = frames.pop(e.get("target"), None)
+        if want and "requested_by" in e:
+            warnings.append(f"{e['target']}: a request runs as asked, so its "
+                            "frames were not changed.")
+            want = None
+        d = _snap_entry(e)
+        if want and e.get("n_exp") and e.get("exp_sec"):
+            d += _set_frames(e, *want)  # from the frames the sheet would show
+        deltas.append(d / 60.0)
+    for name in frames:
+        warnings.append(f"Frames set for {name}, which is not on the plan.")
     # Top up (Chris and Akum, Dec 15: S/N > 30 for r < 20, ~10 fainter): an
     # SN of ours brighter than r 20 below S/N 30 gets more frames of its own
     # time, but only when no later visit then starts late and no calibration
@@ -305,35 +351,120 @@ def snap_frames(plan: dict) -> dict:
     plan["frame_times"] = {"visits": sorted(used), "backups_only": sorted(extra)}
     if "warnings" in plan or warnings:
         plan["warnings"] = warnings
-    return plan
+    return add_sky_factors(plan)
 
 
-def snr_value(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> float:
+def snr_value(kind, mag, n_exp, exp_sec, moon_factor=1.0,
+              airmass_factor=1.0) -> float:
     """Estimated S/N per spectral resolution element for a visit, as Chris's
     ETC counts it: an SN from the staging ETC at its planned time divided by
-    the moon's stretch (the stretch only keeps the dark-sky S/N), a
-    calibration star from Chris's S/N 30 table; both are for one exposure,
-    so the read noise of the other frames is taken off (ETC sky and read
-    noise per fibre). nan when unknown."""
+    the moon's stretch (the stretch only keeps the dark-sky S/N) and by the
+    airmass's (below 1 lower than the ETC's airmass 1.2), a calibration star
+    from Chris's S/N 30 table; both are for one exposure, so the read noise
+    of the other frames is taken off (ETC sky and read noise per fibre).
+    nan when unknown."""
     if not (n_exp and exp_sec):
         return float("nan")
     sec = float(n_exp) * float(exp_sec)
     snr = (star_element_snr(mag, sec) if kind == "wdfs"
-           else element_snr(mag, sec / 60.0 / max(1.0, moon_factor or 1.0)))
+           else element_snr(mag, sec / 60.0 / max(1.0, moon_factor or 1.0)
+                            / (airmass_factor or 1.0)))
     return snr * math.sqrt((ETC_SKY_E_PER_S * sec + ETC_READ_VAR)
                            / (ETC_SKY_E_PER_S * sec + float(n_exp) * ETC_READ_VAR))
 
 
-def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> str:
+def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0,
+             airmass_factor=1.0) -> str:
     """snr_value as '~N', '--' when unknown."""
-    snr = snr_value(kind, mag, n_exp, exp_sec, moon_factor)
+    snr = snr_value(kind, mag, n_exp, exp_sec, moon_factor, airmass_factor)
     return "--" if snr != snr else f"~{snr:.0f}"
 
 
 SNR_NOTE = ("S/N: estimated per spectral resolution element by Chris's ETC "
-            "(read noise of every frame counted; the ETC leaves out the "
-            "source's own photon noise). Agreed Dec 15: >30 for r < 20, "
-            "~10 fainter; requests run as asked.")
+            "for dark sky, airmass 1.2 and 0.8 arcsec seeing (read noise of "
+            "every frame counted; the ETC leaves out the source's own photon "
+            "noise). For a science visit it is then scaled to the visit's "
+            "moon and airmass by the planner's sky model (extinction, and a "
+            "sky brighter and seeing wider at higher airmass). Worse seeing "
+            "lowers it further. Agreed Dec 15: >30 for r < 20, ~10 fainter; "
+            "requests run as asked.")
+
+# Chris's ETC run the S/N chart is scaled to (core/snr_etc.py): dark sky,
+# airmass 1.2, 0.8 arcsec seeing.
+ETC_REF_AIRMASS = 1.2
+
+
+def _ut_time(date: str, hhmm: str):
+    """astropy Time of HH:MM UT on the night of local ``date``: afternoon
+    times fall on that date, morning ones on the next."""
+    from astropy.time import Time, TimeDelta
+    return (Time(f"{date} 12:00:00", scale="utc")
+            + TimeDelta(_noon_min(hhmm) * 60.0, format="sec"))
+
+
+def add_sky_factors(plan: dict) -> dict:
+    """Each science visit of ``plan`` with a position, magnitude and UT gets
+    the moon's and the airmass's stretch over its actual UT, from the
+    planner's sky model (orchestrator/sky.py), for the S/N column:
+    ``sky_moon`` is the time it needs with the moon over without, and
+    ``sky_airmass`` the time it needs in dark sky at its airmass over dark
+    sky at the ETC's airmass 1.2. Both are averaged over the visit as S/N^2
+    adds, 1/<1/F>. ``moon_sep`` is the closest the moon gets while it is up.
+    The planner leaves the moon out of a reserved visit's exposure, so this
+    is the only place its cost shows. Frames and times are unchanged."""
+    import numpy as np
+    try:
+        import astropy.units as u
+        from astropy.coordinates import AltAz, SkyCoord, get_body
+        from orchestrator import sky
+        from orchestrator.config import LLAMASConfig
+        from orchestrator.planner import _moon_illum
+    except ImportError as exc:  # pragma: no cover - astropy is a dependency
+        logger.warning("no sky model for the S/N column: %s", exc)
+        return plan
+    date = plan.get("date")
+    if not date:
+        return plan
+    cfg = LLAMASConfig()
+    loc, p = cfg.location, float(cfg.airmass_time_exponent)
+    alt_ref = math.degrees(math.asin(1.0 / ETC_REF_AIRMASS))
+    dark_ref = sky.dark_sky_nl(90.0 - alt_ref) / sky.DARK_ZENITH_NL
+    phase = None
+    for e in plan.get("timeline") or []:
+        mag, ra, dec = e.get("mag"), e.get("ra"), e.get("dec")
+        if ("@am" in str(e.get("target"))
+                or not all(isinstance(v, (int, float)) and math.isfinite(v)
+                           for v in (mag, ra, dec))):
+            continue
+        try:
+            s, _, en = (e.get("utc") or "").partition("-")
+            t0, dur = _ut_time(date, s), (_noon_min(en) - _noon_min(s)) % 1440
+        except (ValueError, AttributeError):
+            continue
+        if dur <= 0:
+            continue
+        times = t0 + np.linspace(0.0, dur, max(int(dur) + 1, 2)) * u.min
+        frame = AltAz(obstime=times, location=loc)
+        moon = get_body("moon", times, loc).transform_to(frame)
+        if phase is None:
+            phase = sky.phase_angle_deg(_moon_illum(t0))
+        c = SkyCoord(ra, dec, unit="deg")
+        f = sky.exposure_factor_grid(c, times, loc, mag, moon, phase,
+                                     seeing_area_exponent=p, frame=frame)
+        if not np.all(np.isfinite(f)):
+            continue                    # below the horizon at some point
+        m = sky.moon_ratio_grid(c, times, loc, mag, moon, phase,
+                                seeing_area_exponent=p, frame=frame)
+        f_eff = 1.0 / np.mean(1.0 / f)
+        m_eff = 1.0 / np.mean(1.0 / m)
+        ref = float(sky.exposure_factor(mag, ETC_REF_AIRMASS, dark_ref, p))
+        e["sky_moon"] = round(float(m_eff), 3)
+        e["sky_airmass"] = round(float(f_eff / m_eff / ref), 3)
+        up = moon.alt.deg > 0
+        e["moon_sep"] = (round(float(c.transform_to(frame)[up]
+                                     .separation(moon[up]).deg.min()), 1)
+                         if up.any() else None)
+    return plan
 
 
 # --- plan access ------------------------------------------------------------
@@ -541,9 +672,15 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             "mag": "--" if mag is None else f"{band} {mag:g}",
             "observe": f"{int(n_exp)} x {int(exp_sec)} s",
             "snr": snr_text(kind, mag, n_exp, exp_sec,
-                            e.get("moon_factor") or 1.0),
+                            e.get("sky_moon") or e.get("moon_factor") or 1.0,
+                            e.get("sky_airmass") or 1.0),
             "acq": acquisition_note(kind, mag, band),
             "note": "; ".join(x for x in (
+                (f"was {e['frames_set']}" if e.get("frames_set")
+                 else ""),
+                (f"moon {e['moon_sep']:.0f} deg away"
+                 if (e.get("sky_moon") or 1.0) >= 1.15 and e.get("moon_sep")
+                 else ""),
                 (f"{e['topped_up']} more frame{'s' if e['topped_up'] > 1 else ''}"
                  f" for S/N {TARGET_SNR_ELEMENT:g}" if e.get("topped_up") else ""),
                 (f"exposure x{e['moon_factor']:.2f} for the moon"
@@ -797,6 +934,11 @@ def main(argv=None) -> int:
                     help="comma-separated names to keep in the plan even if "
                          "the ObsLog shows frames (a partial visit to re-take)")
     ap.add_argument("--notes", help="YAML {queue name: note} printed per target")
+    ap.add_argument("--frames", action="append", default=[],
+                    metavar="NAME=NxT",
+                    help="set a visit of ours to N frames of T s, e.g. "
+                         "'AT 2026akll=7x200' (repeat for more); the sheet "
+                         "is re-timed. The queue is not changed.")
     ap.add_argument("--pre-dark", help="YAML list of timeline rows observed "
                     "before astronomical twilight (the planner starts at "
                     "18 deg), e.g. a twilight extinction-star visit")
@@ -838,7 +980,12 @@ def main(argv=None) -> int:
         logger.error("give --api and --key, or --plan-json")
         return 2
 
-    plan = snap_frames(add_pre_dark(plan, args.pre_dark))
+    try:
+        frames = parse_frames(args.frames)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return 2
+    plan = snap_frames(add_pre_dark(plan, args.pre_dark), frames)
     rc, md = write_run_sheet(plan, args.date, args.api, args.out_dir,
                              notes=notes, extra=extra, pdf=not args.no_pdf)
     print(md)

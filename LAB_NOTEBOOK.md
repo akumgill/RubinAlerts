@@ -798,6 +798,34 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   items kept): those three to 1.17-1.20, the four to 1.06-1.07, nothing
   worse. AT2026ajis (r 23, our faintest) sits at 1.42 at 05:51 against 1.00
   at 02:39; moving it needs a move across gaps. Not changed yet.
+  - Built (Akum's go): `planner.reorder_for_airmass`, run after the greedy
+    fill. Same visits and lengths; reserved blocks (warm-up, WDFS legs,
+    reserved targets, LTT1020) stay put; visits move within and across the
+    gaps between them. Cost: effective exposure lost to airmass,
+    sum(exp x (1 - mean X^-1.2)) (time at fixed S/N ~ seeing^2 ~ X^1.2).
+    Local search from the greedy order. Rules, each added after a local run
+    showed why: a move must save >= 0.05 min and the whole reorder >= 1 min
+    (else the greedy order stands; with 2025amlc an unguarded run reshuffled
+    for 0.1 min); gaps run block to block (the greedy left 15 min idle before
+    LTT1020 that a swap could use); each gap packs early or late, whichever
+    costs less (packing early pulled the rising RA-10h batch to worse
+    airmass); no visit worse than the greedy plan's worst (unguarded,
+    171303963715960857 went 1.29 -> 1.53); and a visit never ends up behind a
+    lower-priority one it led (unguarded, AT2026akwc P1 went 01:52 -> 05:51;
+    three planner tests pin "P1 first" and failed). Off when slews change
+    visit lengths. Config: reorder_for_airmass, airmass_time_exponent,
+    reorder_min_gain_minutes, reorder_keeps_priority.
+  - Dec 15 (local copy): without 2025amlc 38.2 -> 32.6 min lost (akfw 1.41
+    -> 1.21, 171264332324667429 1.51 -> 1.27, allh 1.41 -> 1.21, amnp 1.24 ->
+    1.02; akwc keeps 01:52); with 2025amlc held in 34.4 -> 31.1 (ajis 1.42 ->
+    1.08, akgi 1.06 -> 1.38, allh stays 1.38 behind akwc). Without the
+    priority rule: 26.6 and 28.3. No overlaps, nothing past its latest start
+    or outside its window, same hours. Tests on tonight's trap; 628 passed.
+- **nights/ cleaned (Akum).** Kept dec15_package_cuts, dec15_cuts (the
+  ranking; its candidates.csv fills the ledger), dec15_cuts_stage (stage.yaml,
+  notes.yaml), nightly and funnel_history.jsonl (the daily selection). The
+  other 34 entries (446 MB, not in git) are in the Trash as
+  RubinAlerts_nights_20261215.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

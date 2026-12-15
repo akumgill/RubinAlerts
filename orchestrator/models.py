@@ -184,6 +184,10 @@ class ObsPlan:
     # Each dict mirrors standards_start/end plus a 'time' key (astropy Time)
     # marking when in the night it should be observed. Empty for short nights.
     standards_mid: List[dict] = field(default_factory=list)
+    # What planner.reorder_for_airmass did: {'lost_before', 'lost_after'
+    # (effective exposure lost to airmass, min), 'moved' (names)}; None when
+    # it did not run.
+    airmass_reorder: Optional[dict] = None
 
     # Which scoring path produced the ranking (R18): 'prioritizer' when
     # composite scores were supplied, else 'fallback/priority-only'.

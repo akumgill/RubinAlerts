@@ -646,6 +646,237 @@ def select_standards(standards_path: str, evening: Time, morning: Time,
 # Main scheduling
 # ---------------------------------------------------------------------------
 
+def reorder_for_airmass(entries: list, fixed_names: set, blocks: list,
+                        evening: Time, morning: Time,
+                        config: LLAMASConfig) -> Optional[dict]:
+    """Reorder the greedy fill's visits to lose less exposure to airmass.
+
+    The greedy loop fills each slot with the best target NOW, so a target
+    that is best at twilight and setting can wait behind targets that will
+    be just as good an hour later (Dec 15: AT2026akfw, AT2026allh and
+    171264332324667429 planned at airmass 1.41-1.52, all at ~1.1 at
+    twilight). This keeps the same visits with the same lengths, and leaves
+    every reserved block (warm-ups, WDFS legs, reserved targets, mid-night
+    standards) where it is. Between those, it moves visits (within a gap or
+    to another gap) while every visit stays inside its window, inside its
+    airmass bounds at every minute, clear of the moon, no worse than the
+    greedy plan's worst visit, never behind a lower-priority visit it was
+    ahead of, and every gap still fits. Cost: effective exposure lost to airmass,
+    sum(exposure x (1 - mean(X**-p))), p = config.airmass_time_exponent.
+    Local search from the greedy order (best move first, swaps and moves),
+    so it is deterministic and can only improve on the greedy order.
+
+    Visit lengths must not depend on the order, so it does nothing when the
+    slew term is on (config.slew_rate_deg_per_min > 0). Changes ``entries``
+    in place. Returns {'lost_before', 'lost_after', 'moved'}, or None when
+    it did not run.
+    """
+    if not getattr(config, 'reorder_for_airmass', False):
+        return None
+    if getattr(config, 'slew_rate_deg_per_min', 0.0) > 0:
+        logger.info("airmass reorder skipped: visit lengths depend on slews")
+        return None
+    flex = sorted((e for e in entries if e.target.name not in fixed_names),
+                  key=lambda e: e.start.mjd)
+    if len(flex) < 2:
+        return None
+    p = float(getattr(config, 'airmass_time_exponent', 1.2))
+    eps = 1e-6
+    MOVE_GAIN = 0.05      # min: a move must be worth something
+
+    def _m(t):
+        return (t - evening).to_value(u.min)
+
+    night = _m(morning)
+    n = int(math.ceil(night)) + 2
+    times = evening + np.arange(n) * u.min
+    info = {}
+    for e in flex:
+        t = e.target
+        X = _get_airmass_grid(t.coord, times, config.location)
+        lo, hi = _airmass_bounds(t, config)
+        ok = (X >= lo) & (X <= hi) & _moon_ok_grid(t.coord, times,
+                                                   config.location, config)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            gain = np.where(np.isfinite(X), X ** -p, 0.0)
+        info[id(e)] = {
+            'dur': (e.end - e.start).to_value(u.min),
+            'exp': e.n_exp * e.exp_sec / 60.0,
+            'ws': _m(t.window_start) if t.window_start is not None else 0.0,
+            'we': _m(t.window_end) if t.window_end is not None else night,
+            'ok': ok, 'gain': gain, 'X': X}
+
+    def _lost(e, s):
+        d = info[id(e)]
+        i0, i1 = int(round(s)), int(round(s + d['dur']))
+        return d['exp'] * (1.0 - float(d['gain'][i0:i1 + 1].mean()))
+
+    def _mean_x(e, s):
+        d = info[id(e)]
+        i0, i1 = int(round(s)), int(round(s + d['dur']))
+        return float(d['X'][i0:i1 + 1].mean())
+
+    # No visit may end up worse than the greedy plan's worst visit: the
+    # reorder trades airmass between targets, but never makes the night's
+    # worst slot worse to do it.
+    worst = max(_mean_x(e, _m(e.start)) for e in flex) + 0.005
+
+    def _fits(e, s):
+        d = info[id(e)]
+        i0, i1 = int(round(s)), int(round(s + d['dur']))
+        return (s >= d['ws'] - eps and s + d['dur'] <= d['we'] + 1e-3
+                and s + d['dur'] <= night + 1e-3 and i1 < n
+                and bool(d['ok'][i0:i1 + 1].all())
+                and _mean_x(e, s) <= worst)
+
+    # Gaps: runs of greedy visits with no reserved block between them. A gap
+    # runs from the end of the block before it (or twilight) to the start of
+    # the block after it (or twilight), so idle minutes the greedy left
+    # before a block are usable too.
+    blk = sorted((_m(bs), _m(be)) for (bs, be) in blocks)
+    gaps = [[flex[0]]]
+    for prev, nxt in zip(flex, flex[1:]):
+        a, b = _m(prev.end), _m(nxt.start)
+        if any(bs >= a - 1e-3 and bs < b - 1e-3 for bs, _ in blk):
+            gaps.append([nxt])
+        else:
+            gaps[-1].append(nxt)
+    spans = []
+    for g in gaps:
+        a, b = _m(g[0].start), _m(g[-1].end)
+        lo = max([0.0] + [be for _, be in blk if be <= a + 1e-3])
+        hi = min([night] + [bs for bs, _ in blk if bs >= b - 1e-3])
+        spans.append((lo, hi))
+
+    def _pack(order, span, late=False):
+        """[(entry, start)] in ``order``, packed from the gap's start (each
+        visit as early as its window allows) or, ``late``, from its end
+        (each as late as its window allows); None if anything does not
+        fit."""
+        out = []
+        if not late:
+            cur = span[0]
+            for e in order:
+                s = max(cur, info[id(e)]['ws'])
+                if not _fits(e, s):
+                    return None
+                out.append((e, s))
+                cur = s + info[id(e)]['dur']
+            return out if cur <= span[1] + 1e-3 else None
+        cur = span[1]
+        for e in reversed(order):
+            d = info[id(e)]
+            s = min(cur, d['we']) - d['dur']
+            if not _fits(e, s):
+                return None
+            out.append((e, s))
+            cur = s
+        return out[::-1] if cur >= span[0] - 1e-3 else None
+
+    def _cost(order, span):
+        """Lower of the early and the late packing: rising targets want the
+        spare minutes of a gap first, setting ones last."""
+        best = (float('inf'), None)
+        for late in (False, True):
+            packed = _pack(order, span, late)
+            if packed is not None:
+                c = sum(_lost(e, s) for e, s in packed)
+                if c < best[0] - 1e-9:
+                    best = (c, packed)
+        return best
+
+    # Priority keeps its meaning: a visit never ends up behind a LESS
+    # important one it was ahead of (if the night is cut short, what matters
+    # most is still done first). Equal tiers move freely, and a lower tier
+    # the greedy put ahead of a higher one (the higher was not up yet) may
+    # still trade places.
+    def _tier(e):
+        pr = getattr(e.target, 'priority', 3)
+        return pr if isinstance(pr, (int, float)) and math.isfinite(pr) else 3
+    rank = {id(e): k for k, e in enumerate(flex)}
+    pairs = ([(id(a), id(b)) for a in flex for b in flex
+              if _tier(a) < _tier(b) and rank[id(a)] < rank[id(b)]]
+             if getattr(config, 'reorder_keeps_priority', True) else [])
+
+    def _keeps_priority(st, touched):
+        if not pairs:
+            return True
+        seq = [e for gi in range(len(st)) for e in touched.get(gi, st[gi])]
+        pos = {id(e): k for k, e in enumerate(seq)}
+        return all(pos[a] < pos[b] for a, b in pairs)
+
+    before = sum(_lost(e, _m(e.start)) for e in flex)
+    state = [list(g) for g in gaps]
+    costs = []
+    for g, span in zip(state, spans):
+        c, _ = _cost(g, span)
+        # the greedy order as placed is always the incumbent, even where the
+        # stricter every-minute checks here would refuse its packing
+        costs.append(c if math.isfinite(c)
+                     else sum(_lost(e, _m(e.start)) for e in g))
+    for _ in range(200):
+        best = None   # (gain, new state of the touched gaps)
+        slots = [(gi, k) for gi, g in enumerate(state) for k in range(len(g))]
+        # swaps (within a gap and across gaps)
+        for x in range(len(slots)):
+            for y in range(x + 1, len(slots)):
+                (ga, ka), (gb, kb) = slots[x], slots[y]
+                new = {ga: list(state[ga])}
+                new.setdefault(gb, list(state[gb]))
+                new[ga][ka], new[gb][kb] = state[gb][kb], state[ga][ka]
+                if not _keeps_priority(state, new):
+                    continue
+                c = {g: _cost(o, spans[g])[0] for g, o in new.items()}
+                gain = sum(costs[g] for g in new) - sum(c.values())
+                if gain > MOVE_GAIN and (best is None or gain > best[0]):
+                    best = (gain, new, c)
+        # moves (take one visit out, put it anywhere, any gap)
+        for ga, ka in slots:
+            for gb in range(len(state)):
+                for kb in range(len(state[gb]) + (0 if ga == gb else 1)):
+                    if ga == gb and kb == ka:
+                        continue
+                    new = {ga: list(state[ga])}
+                    e = new[ga].pop(ka)
+                    new.setdefault(gb, list(state[gb]))
+                    new[gb].insert(kb, e)
+                    if not _keeps_priority(state, new):
+                        continue
+                    c = {g: _cost(o, spans[g])[0] for g, o in new.items()}
+                    gain = sum(costs[g] for g in new) - sum(c.values())
+                    if gain > MOVE_GAIN and (best is None or gain > best[0]):
+                        best = (gain, new, c)
+        if best is None:
+            break
+        for g, o in best[1].items():
+            state[g], costs[g] = o, best[2][g]
+
+    if before - sum(costs) < float(getattr(config, 'reorder_min_gain_minutes',
+                                           1.0)):
+        # not worth changing the plan people have already seen
+        return {'lost_before': round(before, 1),
+                'lost_after': round(before, 1), 'moved': []}
+    moved = []
+    for g, span in zip(state, spans):
+        _, packed = _cost(g, span)
+        if packed is None:
+            continue          # untouched gap the stricter checks refuse
+        for e, s in packed:
+            if abs(s - _m(e.start)) > 0.5:
+                moved.append(e.target.name)
+            dur = info[id(e)]['dur'] * u.min
+            e.start = evening + s * u.min
+            e.end = e.start + dur
+            e.airmass = _get_airmass(e.target.coord, e.start + dur / 2,
+                                     config.location)
+    after = sum(_lost(e, _m(e.start)) for e in flex)
+    if moved:
+        logger.info("Airmass reorder: %d visit(s) moved; exposure lost to "
+                    "airmass %.1f -> %.1f min", len(moved), before, after)
+    return {'lost_before': round(before, 1), 'lost_after': round(after, 1),
+            'moved': moved}
+
+
 def create_schedule(targets: List[Target], evening: Time, morning: Time,
                     moon_phase: str = 'grey',
                     standards_path: str = None,
@@ -895,6 +1126,10 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         reserved_blocks.append((start, end))
         logger.info("Reserved MANDATORY target %s at %s-%s",
                     t.name, start.iso[11:16], end.iso[11:16])
+
+    # Everything placed so far holds a fixed slot; the airmass reorder after
+    # the greedy fill leaves it where it is.
+    reserved_names = set(scheduled_names)
 
     # 3. Greedy scheduling loop (fills the remaining time with non-mandatory
     # targets, skipping any reserved mandatory blocks).
@@ -1195,6 +1430,10 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                         entry.padding_minutes = max(
                             0.0, wall_min - entry.charged_minutes)
 
+    # 3b. Same visits, better order: see reorder_for_airmass.
+    reorder = reorder_for_airmass(scheduled_entries, reserved_names,
+                                  reserved_blocks, evening, morning, config)
+
     # Sort by start time
     scheduled_entries.sort(key=lambda e: e.start.mjd)
 
@@ -1289,6 +1528,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         scoring_mode=scoring_mode,
         score_breakdowns=score_breakdowns,
         unschedulable_mandatory=unschedulable_mandatory,
+        airmass_reorder=reorder,
     )
 
     logger.info("Schedule: %d targets, %.0f min, %.0f%% efficiency",

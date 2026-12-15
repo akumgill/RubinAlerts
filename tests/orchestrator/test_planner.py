@@ -343,3 +343,95 @@ def test_readout_model_and_visit_split():
     assert LLAMASConfig(sub_exposures=1).split_visit(600) == (1, 600)
     assert c.split_visit(3600) == (4, 900)      # cap 900 s per frame
     assert c.split_visit(0) == (1, 10)
+
+
+# --- airmass reorder after the greedy fill (Dec 15) -------------------------
+
+def _dec15_targets():
+    """Tonight's greedy trap: three targets best at twilight and setting
+    (akfw, 171264332324667429, allh), four that transit near 03:15 and lose
+    nothing by waiting (akwc P1, ameg, amom, akzd), and one reserved target
+    that must not move."""
+    from orchestrator.models import Target
+    rows = [("AT 2026akwc", 61.6962, -47.7446, 12.5, 1),
+            ("AT 2026ameg", 61.6050, -48.0727, 10.0, 2),
+            ("AT 2026amom", 61.7606, -48.5876, 10.0, 2),
+            ("AT 2026akzd", 65.0774, -47.2734, 10.0, 2),
+            ("AT 2026akfw", 10.3799, -43.3055, 10.0, 2),
+            ("171264332324667429", 9.9176, -44.0489, 10.0, 2),
+            ("AT 2026allh", 34.7371, -3.9504, 10.0, 2)]
+    ts = [Target(name=n, ra_deg=ra, dec_deg=dec, exposure_minutes=exp,
+                 priority=pri, program='CfA-Stubbs', moon_constraint='any')
+          for n, ra, dec, exp, pri in rows]
+    held = Target(name="2025amlc", ra_deg=58.766029, dec_deg=-49.211928,
+                  exposure_minutes=40.0, priority=1, program='CfA-Stubbs',
+                  moon_constraint='any')
+    held.mandatory = True
+    return ts + [held]
+
+
+def _dec15_plan(**cfg_kw):
+    from orchestrator.config import LLAMASConfig
+    from orchestrator.planner import (calculate_twilight, compute_observability,
+                                      create_schedule)
+    cfg = LLAMASConfig(**cfg_kw)
+    ev, mo = calculate_twilight('2026-12-15', config=cfg)
+    obs = compute_observability(_dec15_targets(), ev, mo, config=cfg)
+    return create_schedule(obs, ev, mo, moon_phase='grey', config=cfg,
+                           standards_override=(None, None, []))
+
+
+def test_reorder_takes_setting_targets_first_and_moves_nothing_reserved():
+    greedy = _dec15_plan(reorder_for_airmass=False)
+    better = _dec15_plan()
+    g = {e.target.name: e for e in greedy.scheduled}
+    b = {e.target.name: e for e in better.scheduled}
+    assert greedy.airmass_reorder is None
+    # same visits, same lengths, same exposures
+    assert set(g) == set(b)
+    for n in g:
+        assert (b[n].end - b[n].start).to_value(u.min) == pytest.approx(
+            (g[n].end - g[n].start).to_value(u.min), abs=1e-6)
+        assert (b[n].n_exp, b[n].exp_sec) == (g[n].n_exp, g[n].exp_sec)
+    # the reserved target stays exactly where it was
+    assert b["2025amlc"].start == g["2025amlc"].start
+    # the greedy order is the trap: a setting target waits behind one that
+    # transits later, at worse airmass than it had at twilight
+    setting = ("AT 2026akfw", "171264332324667429", "AT 2026allh")
+    assert max(g[n].airmass for n in setting if n in g) > 1.3
+    # reordered: the setting targets are taken earlier (akfw 1.47 -> 1.13 in
+    # this set), and the exposure lost to airmass goes down by at least the
+    # minimum worth a change
+    assert max(b[n].airmass for n in setting if n in b) <= \
+        max(g[n].airmass for n in setting if n in g) - 0.1
+    # ...but the P1 keeps its place ahead of every P2 it led
+    first = min((e for e in better.scheduled if e.target.name != "2025amlc"),
+                key=lambda e: e.start.mjd)
+    assert first.target.name == "AT 2026akwc"
+    r = better.airmass_reorder
+    assert r["lost_after"] <= r["lost_before"] - 1.0
+    assert set(r["moved"]) and "2025amlc" not in r["moved"]
+    # never worse than the greedy plan's worst visit, and no overlaps
+    assert max(e.airmass for e in better.scheduled) <= \
+        max(e.airmass for e in greedy.scheduled) + 0.01
+    s = sorted(better.scheduled, key=lambda e: e.start.mjd)
+    for x, y in zip(s, s[1:]):
+        assert y.start >= x.end - 1 * u.s
+    # every visit is inside its window
+    for e in better.scheduled:
+        assert e.start >= e.target.window_start - 1 * u.s
+        assert e.end <= e.target.window_end + 1 * u.s
+
+
+def test_reorder_may_move_a_p1_later_only_when_told():
+    free = _dec15_plan(reorder_keeps_priority=False)
+    kept = _dec15_plan()
+    assert free.airmass_reorder["lost_after"] <= kept.airmass_reorder["lost_after"]
+    first = min((e for e in kept.scheduled if e.target.name != "2025amlc"),
+                key=lambda e: e.start.mjd)
+    assert first.target.name == "AT 2026akwc"
+
+
+def test_reorder_does_nothing_when_slews_change_visit_lengths():
+    p = _dec15_plan(slew_rate_deg_per_min=2.0)
+    assert p.airmass_reorder is None

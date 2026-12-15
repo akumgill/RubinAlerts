@@ -62,6 +62,25 @@ class LLAMASConfig:
     max_airmass: float = 1.6
     gap_fill_max_minutes: float = 5.0
 
+    # Airmass reorder, after the greedy fill (planner.reorder_for_airmass).
+    # The greedy step takes the lowest airmass NOW and never asks who gets
+    # worse by waiting: on Dec 15 it took three setting targets at airmass
+    # 1.41-1.52 that were at 1.1 at twilight, behind four that transit at
+    # 03:15 and lose nothing by waiting. The reorder keeps the same visits
+    # and every reserved block where it is, and reorders the rest between
+    # them to lose the least effective exposure to airmass. The cost counts
+    # time at fixed S/N as X**airmass_time_exponent: background-limited, the
+    # time goes as seeing squared, and seeing as X**0.6 (extinction, ~0.1
+    # mag per airmass in r, adds little). Off: reorder_for_airmass = False.
+    reorder_for_airmass: bool = True
+    airmass_time_exponent: float = 1.2
+    reorder_min_gain_minutes: float = 1.0   # below this, keep the greedy order
+    # A visit never ends up behind a lower-priority visit it was ahead of, so
+    # a night cut short still has the important targets done. False lets the
+    # reorder move a P1 later for airmass (Dec 15 with 2025amlc: 31.1 min
+    # lost to airmass with the rule, 28.3 without, AT2026akwc 01:52 -> 05:51).
+    reorder_keeps_priority: bool = True
+
     # Moon avoidance. A slot is refused while the moon is above the horizon,
     # at least moon_avoid_min_illum lit, and within moon_min_sep_deg of the
     # target (topocentric). Added 2026-12-13: the Dec 15 dry run through the

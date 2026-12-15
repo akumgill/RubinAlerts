@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -79,7 +80,9 @@ def _boyd_names() -> set:
 RULES = [
     "Each visit: Catalog tab, pick the name, Send to TCS (Both to Observe "
     "and TCS), tell the TO. When TCS and ADC are green: Observe tab, Single, "
-    "SLOW, the frames below, Start. Then ObsLog: Load, comment, Save to FITS.",
+    "SLOW, the frames below, Start. Then ObsLog: Load, comment, Save to FITS. "
+    "No FAST acquisition frames (the pointing is good enough): every frame "
+    "is SLOW and is science; check the target in the first one.",
     "WDFS and extinction-star legs are mandatory and tied to their airmass. "
     "Take them at their time; if something has to go, drop a science target.",
     "Past a target's latest start, skip it: it sets below its airmass limit "
@@ -95,8 +98,114 @@ RULES = [
 ]
 
 
-from core.snr_etc import (TARGET_SNR_ELEMENT, element_snr,  # noqa: E402
-                          star_element_snr)
+from core.snr_etc import (SLOW_READOUT_SEC, TARGET_SNR_ELEMENT,  # noqa: E402
+                          element_snr, star_element_snr)
+
+# Standard frame times (Chris, Dec 15: "consolidate to 3-4 standard exposure
+# times", since LCO wants a stack of darks for each; Akum picked 30, 150, 500
+# and 1200 s). The planner splits a visit into equal frames of any length, so
+# our visits are snapped to these here; a request keeps what was asked.
+FRAME_TIMES = (30, 150, 500, 1200)
+# a snapped visit may come up this much short in time (S/N x0.975)
+FRAME_SHORTFALL = 0.05
+
+
+def standard_frames(n_exp, exp_sec, times=FRAME_TIMES) -> tuple:
+    """(n, t): frames of a standard time ``t`` covering n_exp x exp_sec (less
+    FRAME_SHORTFALL) in the least shutter-plus-readout time, never fewer
+    frames than planned (up to the CR-rejection three)."""
+    total = float(n_exp) * float(exp_sec)
+    min_n = min(int(n_exp), 3)
+    best = None
+    for t in times:
+        n = max(min_n, math.ceil(total * (1 - FRAME_SHORTFALL) / t - 1e-9))
+        cost = n * (t + SLOW_READOUT_SEC)
+        if best is None or cost < best[0]:
+            best = (cost, n, t)
+    return best[1], best[2]
+
+
+def _noon_min(hhmm) -> float:
+    h, m = str(hhmm).strip()[:5].split(":")
+    return (int(h) * 60 + int(m) - 720) % 1440
+
+
+def _noon_hhmm(x: float) -> str:
+    t = (int(round(x)) + 720) % 1440
+    return f"{t // 60:02d}:{t % 60:02d}"
+
+
+def _snap_entry(e) -> float:
+    """Snap one timeline or overflow row of ours to the standard frame times
+    in place; seconds of shutter-plus-readout added (negative: saved)."""
+    if "requested_by" in e or e.get("standard_frames"):
+        return 0.0
+    n, t = e.get("n_exp"), e.get("exp_sec")
+    if not (n and t):
+        return 0.0
+    n2, t2 = standard_frames(n, t)
+    e.update(n_exp=n2, exp_sec=t2, exp_min=round(n2 * t2 / 60.0, 2),
+             standard_frames=True)
+    return n2 * (t2 + SLOW_READOUT_SEC) - n * (t + SLOW_READOUT_SEC)
+
+
+def snap_frames(plan: dict) -> dict:
+    """``plan`` with our visits and backups on FRAME_TIMES. The timeline is
+    re-timed for the change: a visit starts at its planned time or when the
+    one before ends, whichever is later; a science visit's latest start moves
+    earlier by any time it gained. Warns when a visit then starts past its
+    latest start or the night runs past dark. Adds ``frame_times`` (the
+    exposure times the visits use, and those only a backup needs)."""
+    import copy
+    plan = copy.deepcopy(plan)
+    warnings = list(plan.get("warnings") or [])
+    prev_end = None
+    for e in plan.get("timeline") or []:
+        delta = _snap_entry(e) / 60.0
+        try:
+            s, _, en = (e.get("utc") or "").partition("-")
+            s_m, e_m = _noon_min(s), _noon_min(en)
+        except (ValueError, AttributeError):
+            continue
+        new_s = s_m if prev_end is None else max(s_m, prev_end)
+        new_e = new_s + (e_m - s_m) % 1440 + delta
+        e["utc"] = f"{_noon_hhmm(new_s)}-{_noon_hhmm(new_e)}"
+        if "slot_min" in e and e["slot_min"] is not None:
+            e["slot_min"] = round(float(e["slot_min"]) + delta, 1)
+        prev_end = new_e
+        cal = "@am" in str(e.get("target"))
+        if e.get("latest_start"):
+            try:
+                latest = _noon_min(e["latest_start"]) - (0 if cal else delta)
+            except (ValueError, AttributeError):
+                continue
+            e["latest_start"] = _noon_hhmm(latest)
+            if new_s > latest + (5 if cal else 0.5):
+                warnings.append(
+                    f"{e['target']}: starts {_noon_hhmm(new_s)}, after its "
+                    f"latest start {_noon_hhmm(latest)}, once frames are "
+                    "standard. Skip it or shorten the visit before it.")
+    end = plan.get("twilight_end")
+    if prev_end is not None and end:
+        late = prev_end - _noon_min(end)
+        if late > 0.5:
+            warnings.append(f"With standard frames the night runs {late:.0f} "
+                            f"min past {end} UT: drop the last science target.")
+    for o in plan.get("overflow") or []:
+        delta = _snap_entry(o) / 60.0
+        if delta and o.get("latest_start"):
+            try:
+                o["latest_start"] = _noon_hhmm(_noon_min(o["latest_start"]) - delta)
+            except (ValueError, AttributeError):
+                pass
+    used = {float(e["exp_sec"]) for e in plan.get("timeline") or []
+            if e.get("exp_sec")}
+    extra = {float(o["exp_sec"]) for o in plan.get("overflow") or []
+             if o.get("exp_sec")} - used
+    plan["frame_times"] = {"visits": sorted(used), "backups_only": sorted(extra)}
+    if "warnings" in plan or warnings:
+        plan["warnings"] = warnings
+    return plan
 
 
 def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> str:
@@ -229,17 +338,17 @@ def resolve_done(tokens: list, full_plan: dict) -> tuple:
 
 def acquisition_note(kind: str, mag, band: str = "G") -> str:
     if kind == "bright":
-        return "bright: one FAST look; check peak < 65k ADU"
+        return "bright: check peak < 65k ADU in the first frame"
     if kind == "wdfs":
-        return (f"{band} {mag:.0f}: shows in one FAST look"
-                if isinstance(mag, (int, float)) else "shows in one FAST look")
+        return (f"{band} {mag:.0f}: shows in the first frame"
+                if isinstance(mag, (int, float)) else "shows in the first frame")
     if mag is None:
         return "check against the finder"
     if mag <= 19.5:
-        return "should show in one FAST look"
+        return "should show in the first frame"
     if mag <= 21.0:
-        return "FAST look; match the host to the finder"
-    return "faint: difference of two white-light images vs finder"
+        return "first frame: match the host to the finder"
+    return "faint: first frame's white-light image vs the finder"
 
 
 def _shift(hhmm: str, hours: int) -> str:
@@ -393,6 +502,13 @@ def _header(plan: dict, date: str, visits: list = ()) -> list:
         f"{plan.get('n_scheduled', 0)} visits, "
         f"{plan.get('scheduled_science_hours', 0)} h.")
     lines.append(SNR_NOTE)
+    ft = plan.get("frame_times") or {}
+    if ft.get("visits"):
+        fmt = lambda xs: ", ".join(f"{x:g}" for x in xs)
+        lines.append(f"Frame times tonight: {fmt(ft['visits'])} s; take a stack "
+                     "of darks for each."
+                     + (f" A backup would also need {fmt(ft['backups_only'])} s."
+                        if ft.get("backups_only") else ""))
     for w in plan.get("warnings") or []:
         lines.append(f"WARNING: {w}")
     for u in plan.get("done_unmatched") or []:
@@ -610,7 +726,7 @@ def main(argv=None) -> int:
         logger.error("give --api and --key, or --plan-json")
         return 2
 
-    plan = add_pre_dark(plan, args.pre_dark)
+    plan = snap_frames(add_pre_dark(plan, args.pre_dark))
     rc, md = write_run_sheet(plan, args.date, args.api, args.out_dir,
                              notes=notes, extra=extra, pdf=not args.no_pdf)
     print(md)

@@ -198,6 +198,59 @@ def test_run_sheet_shows_snr_and_no_shorten_column():
                                                "http://x", [])
 
 
+def test_run_sheet_snaps_our_frames_to_the_standard_times():
+    """Dec 15 (Chris: "consolidate to 3-4 standard exposure times", one dark
+    stack each; Akum: 30, 150, 500, 1200 s). Our visits are snapped to those
+    times at the least shutter-plus-readout cost, never under three frames
+    nor more than 5% short; a request keeps what was asked; the timeline is
+    re-timed and the header lists the frame times for the darks."""
+    from scripts.run_sheet import (standard_frames, snap_frames, build_rows,
+                                   _header, acquisition_note, RULES)
+    assert standard_frames(3, 200) == (4, 150)
+    assert standard_frames(3, 290) == (6, 150)
+    assert standard_frames(3, 510) == (3, 500)      # 2% short: S/N 29.7
+    assert standard_frames(3, 140) == (3, 150)
+    assert standard_frames(3, 30) == (3, 30)
+    assert standard_frames(3, 750) == (5, 500)
+    plan = {"tz_offset": "UTC-3", "twilight_start": "01:12",
+            "twilight_end": "08:03", "warnings": [],
+            "timeline": [
+                {"utc": "01:12-01:31", "target": "SN A", "tier": "P1",
+                 "mag": 18.8, "n_exp": 3, "exp_sec": 200,
+                 "latest_start": "04:36"},
+                {"utc": "01:31-02:21", "target": "2025amlc", "tier": "P1",
+                 "mag": 22.8, "n_exp": 3, "exp_sec": 900,
+                 "requested_by": "Wenkai"},
+                {"utc": "02:30-02:41", "target": "BB060432-365105@am1.1-1.2",
+                 "mag": 17.4, "n_exp": 3, "exp_sec": 30,
+                 "latest_start": "02:30"}],
+            "overflow": [{"target": "SN B", "tier": "P2", "mag": 19.4,
+                          "n_exp": 3, "exp_sec": 290, "latest_start": "07:00"}]}
+    out = snap_frames(plan)
+    a, amlc, bb = out["timeline"]
+    assert (a["n_exp"], a["exp_sec"]) == (4, 150)
+    assert a["utc"] == "01:12-01:32" and a["latest_start"] == "04:35"
+    # the request keeps its frames and follows on when the one before ends
+    assert (amlc["n_exp"], amlc["exp_sec"]) == (3, 900)
+    assert amlc["utc"] == "01:32-02:22"
+    assert bb["utc"] == "02:30-02:41"
+    assert (out["overflow"][0]["n_exp"], out["overflow"][0]["exp_sec"]) == (6, 150)
+    assert out["overflow"][0]["latest_start"] == "06:56"
+    assert out["frame_times"] == {"visits": [30.0, 150.0, 900.0],
+                                  "backups_only": []}
+    assert plan["timeline"][0]["n_exp"] == 3          # the input is untouched
+    head = " ".join(_header(out, "2026-12-15", build_rows(out)[0]))
+    assert "Frame times tonight: 30, 150, 900 s" in head
+    # Chris: SLOW readout for every frame, no FAST acquisition looks
+    assert "FAST" not in acquisition_note("science", 19.0)
+    assert "No FAST acquisition frames" in RULES[0]
+    # running late past a latest start is flagged
+    tight = dict(plan, timeline=[dict(plan["timeline"][0], utc="01:12-02:40"),
+                                 dict(plan["timeline"][2])])
+    assert any("after its latest start" in w
+               for w in snap_frames(tight)["warnings"])
+
+
 def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():
     """P0 is now an interrupt: a P0 science target is not a warm-up. Plans
     carry a ``warmup`` flag; one without it (before Dec 14) still reads P0 as

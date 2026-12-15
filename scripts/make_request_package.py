@@ -103,17 +103,25 @@ def _ut_minutes(hhmm) -> float:
         return float("inf")
 
 
+def _frames(e) -> tuple:
+    """(n_exp, exp_sec) for a timeline row: the plan's own split for a
+    person's target (the 900 s re-split would turn 3 x 1200 s into 4 x 900 s)
+    and for a visit snapped to the standard frame times; otherwise the split
+    of its exposure."""
+    from orchestrator.obsfiles import split_subexposures
+    if (("requested_by" in e or e.get("standard_frames"))
+            and e.get("n_exp") and e.get("exp_sec")):
+        return int(e["n_exp"]), float(e["exp_sec"])
+    return split_subexposures(e.get("exp_min"))
+
+
 def plan_to_night(plan: dict, queue: dict = None) -> dict:
     """Preview response -> the night dict request_package expects."""
     from orchestrator.obsfiles import split_subexposures
     queue = queue or {}
     targets = []
     for e in plan.get("timeline", []):
-        n_exp, exp_sec = split_subexposures(e.get("exp_min"))
-        if "requested_by" in e and e.get("n_exp") and e.get("exp_sec"):
-            # a person's target: the plan carries the split they asked for
-            # (3 x 1200 s), which the 900 s re-split would lose
-            n_exp, exp_sec = int(e["n_exp"]), float(e["exp_sec"])
+        n_exp, exp_sec = _frames(e)
         name = e.get("target", "")
         band = (queue.get(name) or {}).get("band") or e.get("band")
         if band is None and "@am" in name:
@@ -197,6 +205,8 @@ def plan_to_backup(plan: dict, queue: dict = None) -> list:
             continue
         q = queue.get(name, {})
         n_exp, exp_sec = (q.get("n_exposures"), q.get("exposure_seconds"))
+        if o.get("standard_frames"):
+            n_exp, exp_sec = o["n_exp"], o["exp_sec"]
         if not (n_exp and exp_sec):
             n_exp, exp_sec = split_subexposures(q.get("exposure_minutes"))
         out.append({"name": name, "priority": o.get("tier", ""),
@@ -355,7 +365,8 @@ def main(argv=None) -> int:
         logger.error("give --plan-json, or --api and --key")
         return 2
     # twilight visits before the planner's night, in both outputs
-    plan = _script("run_sheet").add_pre_dark(plan, args.pre_dark)
+    rs = _script("run_sheet")
+    plan = rs.snap_frames(rs.add_pre_dark(plan, args.pre_dark))
     # the run sheet is made from this same answer, untouched, so it and the
     # request show the same night
     import copy
@@ -381,7 +392,7 @@ def main(argv=None) -> int:
     from orchestrator.obsfiles import split_subexposures
     rows = []
     for e in plan["timeline"]:
-        n_exp, exp_sec = split_subexposures(e.get("exp_min"))
+        n_exp, exp_sec = _frames(e)
         rows.append({"name": e["target"], "ra": e["ra"], "dec": e["dec"],
                      "mag": e.get("mag"), "priority": e.get("tier"),
                      "n_exp": n_exp, "exp_sec": exp_sec,

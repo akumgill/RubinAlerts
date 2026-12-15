@@ -1046,6 +1046,18 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Also: the packet printed the extinction star's g 17.43 as "Gaia G"; each
   standard now keeps its own band (BB: SDSS g, WDFS: Gaia G), and the span
   warning says how far the twilight leg widens it (1.05-1.78 in Plan A).
+- **Standard frame times, SLOW only (Chris, Dec 15).** "consolidate to 3-4
+  standard exposure times" (LCO wants a dark stack per time) and "just do
+  slow readouts for all images". The planner splits a visit into equal
+  frames of any length (Plan A had 30/140/200/230/290/490/500/510/1200 s).
+  `run_sheet.snap_frames` (packet and run sheet, client side, no push) snaps
+  our visits and backups to 30/150/500/1200 s (Akum's set less 60 s: the
+  bright standards are off), least shutter+readout, >= 3 frames, <= 5% short;
+  requests keep their frames; the timeline is re-timed (Plan A still ends
+  08:00, every latest start held). The header lists the frame times for the
+  darks; 900 s only for backup 2026anie. Acquisition column and rule 1: no
+  FAST frames, check the target in the first SLOW frame. The site's plan
+  table still shows the planner's split.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

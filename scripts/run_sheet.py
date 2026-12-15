@@ -236,6 +236,26 @@ def _shift(hhmm: str, hours: int) -> str:
     return f"{(h + hours) % 24:02d}:{m:02d}"
 
 
+def add_pre_dark(plan: dict, path) -> dict:
+    """``plan`` with the timeline rows in the YAML list at ``path`` put first:
+    visits made in twilight, before the planner's night starts at 18 deg
+    (Chris, Dec 15: "we could start with bright calibrators much earlier").
+    Each row has the planner's timeline fields (utc, target, n_exp, exp_sec,
+    airmass, ...). No path, or a re-plan: the plan unchanged."""
+    if not path or plan.get("replanned_from"):
+        return plan
+    import yaml
+    rows = yaml.safe_load(open(path)) or []
+    for r in rows:
+        r.setdefault("tier", "P1")
+        r.setdefault("reserved", True)
+        r.setdefault("moon_factor", 1.0)
+        r["pre_dark"] = True
+    plan = dict(plan)
+    plan["timeline"] = list(rows) + list(plan.get("timeline") or [])
+    return plan
+
+
 def build_rows(plan: dict, notes: dict = None) -> tuple:
     """(visits, backups) for the sheet, visits in observing order with the
     planner's bright standards placed at their times."""
@@ -526,6 +546,9 @@ def main(argv=None) -> int:
                     help="comma-separated names to keep in the plan even if "
                          "the ObsLog shows frames (a partial visit to re-take)")
     ap.add_argument("--notes", help="YAML {queue name: note} printed per target")
+    ap.add_argument("--pre-dark", help="YAML list of timeline rows observed "
+                    "before astronomical twilight (the planner starts at "
+                    "18 deg), e.g. a twilight extinction-star visit")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-pdf", action="store_true")
     args = ap.parse_args(argv)
@@ -564,6 +587,7 @@ def main(argv=None) -> int:
         logger.error("give --api and --key, or --plan-json")
         return 2
 
+    plan = add_pre_dark(plan, args.pre_dark)
     rc, md = write_run_sheet(plan, args.date, args.api, args.out_dir,
                              notes=notes, extra=extra, pdf=not args.no_pdf)
     print(md)

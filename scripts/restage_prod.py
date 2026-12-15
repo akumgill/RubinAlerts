@@ -142,7 +142,8 @@ def commands(s: dict, api: str, py: str = sys.executable) -> list:
              "--night-dir", s["night_dir"], "--date", str(s["date"]),
              "--api", api, "--top", str(s.get("top", 25)), "--replace"]
     for flag in ("standards", "exclude", "bins", "min_ztf", "max_warmups",
-                 "std_exposure_minutes", "extra", "phase_mix"):
+                 "std_exposure_minutes", "extra", "phase_mix", "snr_element",
+                 "max_exposure"):
         if s.get(flag) not in (None, ""):
             stage += ["--" + flag.replace("_", "-"), str(s[flag])]
     out = [("queue", stage, False)]
@@ -153,6 +154,8 @@ def commands(s: dict, api: str, py: str = sys.executable) -> list:
              "--api", api, "--out-dir", s["out_dir"]]
     if s.get("notes"):
         sheet += ["--notes", s["notes"]]
+    if s.get("pre_dark"):
+        sheet += ["--pre-dark", s["pre_dark"]]
     out.append(("run sheet", sheet, True))   # it prints the whole sheet
     return out
 

@@ -142,3 +142,51 @@ def test_bridge_marks_p0_warmups():
     assert _keywords_for(NS(notes="warm-up (bright TNS SN Ia); x"), True) == "mandatory; warmup"
     assert _keywords_for(NS(notes="standard"), True) == "mandatory"
     assert _keywords_for(NS(notes="warm-up"), False) == ""
+
+
+def test_tabletop_snr_per_element_scales_with_magnitude_and_drops_the_faint():
+    """Chris, Dec 15: S/N per resolution element, >30 on the bright ones, and
+    nothing useful at r 22.4 in 750 s. Time grows ~x2.5/mag above the floor,
+    matches his ETC run (S/N 5/pixel at r 22.4 in 20 min), and SNe that need
+    more than the cap are left out rather than under-exposed."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "tabletop_night", os.path.join(os.path.dirname(__file__), "..", "..",
+                                       "scripts", "tabletop_night.py"))
+    tt = importlib.util.module_from_spec(spec); spec.loader.exec_module(tt)
+    s5px = 5 * math.sqrt(tt.PIXELS_PER_RES_ELEMENT)      # 5 per pixel
+    assert abs(tt.llamas_exposure_minutes(22.4, s5px) - 20.0) < 0.5
+    t = {m: tt.llamas_exposure_minutes(m, 30) for m in (18.8, 20.3, 21.1, 22.4)}
+    assert t[18.8] == 10.0                                # the floor
+    assert 25 < t[20.3] < 40 and t[21.1] > 2 * t[20.3] and t[22.4] > 200
+    # the old typing default is untouched
+    assert tt.llamas_exposure_minutes(22.4) == tt.llamas_exposure_minutes(22.4, None)
+
+    from orchestrator.config import LLAMAS_CONFIG
+    df = pd.DataFrame({"peak_mag": [19.0, 20.0, 22.4], "delta_t": [0.0] * 3})
+    kept = tt.reachable(df, 0, LLAMAS_CONFIG, 30, 45)
+    assert list(kept.index) == [0, 1]
+
+
+def test_run_sheet_puts_a_twilight_visit_before_the_night(tmp_path):
+    """A pre-dark visit (the extinction star in twilight, Chris: "start with
+    bright calibrators much earlier") heads the run sheet, before the
+    planner's first visit, and a re-plan leaves it out."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        "run_sheet", os.path.join(os.path.dirname(__file__), "..", "..",
+                                  "scripts", "run_sheet.py"))
+    rs = importlib.util.module_from_spec(spec); spec.loader.exec_module(rs)
+    pre = tmp_path / "pre_dark.yaml"
+    pre.write_text('- {utc: "00:35-00:46", target: "BB060432-365105@am1.7-1.89",'
+                   ' ra: 91.1, dec: -36.9, mag: 17.4, band: g, n_exp: 3,'
+                   ' exp_sec: 30, airmass: 1.78}\n')
+    plan = {"tz_offset": "UTC-3", "timeline": [
+        {"utc": "01:12-01:22", "target": "BB060432-365105@am1.45-1.56",
+         "ra": 91.1, "dec": -36.9, "mag": 17.4, "band": "g", "n_exp": 3,
+         "exp_sec": 30, "airmass": 1.51, "tier": "P1"}], "overflow": []}
+    visits, _ = rs.build_rows(rs.add_pre_dark(plan, str(pre)))
+    assert [v["start"] for v in visits] == ["00:35", "01:12"]
+    assert visits[0]["chile"] == "21:35" and "1.7-1.89" in visits[0]["what"]
+    assert rs.add_pre_dark(dict(plan, replanned_from="03:00"), str(pre)) \
+        ["timeline"] == plan["timeline"]

@@ -317,6 +317,8 @@ def main(argv=None) -> int:
     ap.add_argument("--plan-json", help="saved preview response (offline)")
     ap.add_argument("--notes", help="YAML {queue name: note} for the run "
                     "sheet's Note column, e.g. nights/dec15_cuts_stage/notes.yaml")
+    ap.add_argument("--pre-dark", help="YAML list of twilight visits made "
+                    "before the planner's night (see run_sheet.add_pre_dark)")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--no-compile", action="store_true",
                     help="write the .tex files but do not run pdflatex")
@@ -349,6 +351,8 @@ def main(argv=None) -> int:
     else:
         logger.error("give --plan-json, or --api and --key")
         return 2
+    # twilight visits before the planner's night, in both outputs
+    plan = _script("run_sheet").add_pre_dark(plan, args.pre_dark)
     # the run sheet is made from this same answer, untouched, so it and the
     # request show the same night
     import copy

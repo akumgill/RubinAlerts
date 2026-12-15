@@ -995,6 +995,41 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Science 5.97 h, but only 3 of our SNe (alag, akzd, amap). Packets:
   nights/dec15_package_planA/ (rebuilt with the labels) and
   nights/dec15_package_planB/, both from saved previews, 29 finders each.
+- **Exposures to Chris's S/N, not a typing floor (Dec 15, afternoon).** Chris
+  on the sheet rows: "the scalings with magnitude ... don't make much sense.
+  We're not going to get much of use at 22.4 in 750 sec"; "SNR of 10 amounts
+  to a 10% fractional flux uncertainty. Let's make sure we get really good
+  (>30) SNR on the bright ones"; S/N is per spectral resolution element.
+  Cause: the staging target was S/N 10 per 10-px bin (~3 per pixel, the
+  August typing placeholder never answered), under a 10-min floor, so
+  everything brighter than r ~22.3 got the floor and only the moon told
+  them apart (r 18.9 at 3x230 s, r 22.4 at 3x250 s). Fix, staging only (no
+  site change): `tabletop_night --snr-element 30 --max-exposure 45`
+  (stage.yaml snr_element/max_exposure). Time = chart x (S/(5 sqrt 2.6))^2,
+  2.6 px per element in green, scaled by 20/26.2 to Chris's llamas-etc run
+  (r 22.4, 1200 s, X 1.2, 0.8", dark: S/N ~5 per pixel; our chart said 26 min).
+  SNe needing more than 45 min dark are left out (119 of 189 reachable): r
+  <= ~20.6. Bright TNS-typed SNe ranked low before (the merit favours
+  higher z) are now in reach, so the phase mix survives (late: aklf +16,
+  akll +18, akxa +19). Plan A: alag, amom, akuu, akzd, alri, aklf, akwg + 2025amlc,
+  5.95 h. Plan B: alag, amom, amvl + the three requests, 6.02 h.
+  The LCO page Chris sent (LLAMAS Observing Cookbook): green R 1290-2270
+  (median 1790, so ~3 px per element; 2.6 is conservative), slow readout
+  60 s, ADC to airmass 2.0, elevation limit 30 or 32 deg (both on the page).
+  So the WDFS high leg went to 1.70-1.89 (bins in stage.yaml): 06:01 at X
+  1.78 in Plan A (was 1.55). Plan B keeps 1.51 (boxed in by 2025amlc).
+- **Twilight extinction visit (Akum, Dec 15).** The planner's night starts
+  at 18 deg, so `run_sheet.py`/`make_request_package.py --pre-dark YAML`
+  put timeline rows first (restage_prod passes stage.yaml pre_dark):
+  BB060432 at 00:35 UT, X 1.83 -> 1.73, sun -11.5 deg. Extinction span is now
+  1.03-1.83 (the planner's warning does not see the pre-dark row).
+  BB042731-070802 (Cooke list, g 16.9) would be high at both ends (1.5 at
+  00:30, 1.74 at 07:05, 2.0 at 07:30); asked Chris, BB060432 kept for now.
+- **Our rows on the group sheet come back as requests.** Akum pasted our
+  ranked rows; the importer skips rows at positions we stage, but the faint
+  ones dropped by the S/N cut (akfw, aidn, akgi, ameg, amap) came in as P4
+  requests at 3x200-250 s, and ameg got a Plan B slot. Locally withdrawn;
+  the sheet needs the new rows (sheet_rows_ranked.tsv regenerated).
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -62,15 +62,36 @@ def fade(peak_mag: float, delta_t: float, config) -> float:
     return predicted_mag_at_observation(peak_mag, delta_t, config)
 
 
-def llamas_exposure_minutes(r_mag: float) -> float:
+# S/N per spectral resolution element (Chris, Dec 15: "Normally we talk about
+# SNR per spectral resolution element"; ">30 on the bright ones"). LLAMAS green
+# is R 2200 at 585 nm on ~1 A pixels (480-690 nm over 2048), so one element is
+# ~2.6 pixels and S/N per element = sqrt(2.6) x S/N per pixel.
+PIXELS_PER_RES_ELEMENT = 2.6
+# Our digitized chart (core.snr_etc) scaled to Chris's llamas-etc run of Dec 15:
+# SN Ia template at AB 22.4, 1200 s, airmass 1.2, 0.8" seeing, optimal
+# aperture, dark sky -> S/N ~5 per pixel; the chart says 26.2 min for that.
+ETC_SCALE = 20.0 / 26.2
+
+
+def llamas_exposure_minutes(r_mag: float, snr_element: float = None) -> float:
     """Net exposure (min) from the LLAMAS S/N curve, clamped to the floor/cap.
 
-    Same numbers as GET /v1/etc; a magnitude the curve cannot size falls back
-    to the floor rather than to an invented number."""
+    With ``snr_element``, the time to reach that S/N per resolution element,
+    scaled to Chris's ETC, with the 10-min floor and no cap (the caller drops
+    what is too long). Without it, the old typing default (S/N 10 per 10-pixel
+    bin, ~3 per pixel), as GET /v1/etc gives. A magnitude the curve cannot size
+    falls back to the floor rather than to an invented number."""
     from core.snr_etc import (snr_exposure_minutes, MIN_EXPOSURE_MINUTES,
                               MAX_EXPOSURE_MIN)
     if not (isinstance(r_mag, (int, float)) and math.isfinite(r_mag)):
         return MIN_EXPOSURE_MINUTES
+    if snr_element:
+        t, _ = snr_exposure_minutes(float(r_mag), target_snr=float(snr_element),
+                                    n_bin=PIXELS_PER_RES_ELEMENT,
+                                    max_minutes=1e6)
+        if not math.isfinite(t):
+            return float("inf")
+        return float(max(MIN_EXPOSURE_MINUTES, ETC_SCALE * t))
     t, _ = snr_exposure_minutes(float(r_mag))
     if not math.isfinite(t):
         return MIN_EXPOSURE_MINUTES
@@ -237,10 +258,33 @@ def phase_balance(picked, df, n: int, dt_of, usable=None):
     return picked.sort_values("score_rate", ascending=False)
 
 
+def reachable(df, shift: float, config, snr_element: float,
+              max_exposure: float):
+    """The rows of ``df`` (warm-ups included) that reach ``snr_element`` per
+    resolution element within ``max_exposure`` minutes on the target night,
+    at their magnitude faded by ``shift`` days. Chris, Dec 15: "We're not
+    going to get much of use at 22.4 in 750 sec"; a target that cannot reach
+    the S/N in the time we would give it is left out, not under-exposed."""
+    def ok(r):
+        peak, dt = r.get("peak_mag"), r.get("delta_t")
+        if not (isinstance(peak, (int, float)) and math.isfinite(peak)):
+            return False
+        dt = float(dt) + shift if (isinstance(dt, (int, float))
+                                   and math.isfinite(dt)) else float("nan")
+        return (llamas_exposure_minutes(fade(float(peak), dt, config),
+                                        snr_element) <= max_exposure)
+    keep = df[df.apply(ok, axis=1)] if len(df) else df
+    logger.info("S/N %g per resolution element within %g min: %d of %d "
+                "candidates reachable", snr_element, max_exposure, len(keep),
+                len(df))
+    return keep
+
+
 def build_items(night_dir: str, target_date: str, top: int, config,
                 min_ztf: int = 0, warmups: bool = True,
                 exclude=(), max_warmups=DEFAULT_MAX_WARMUPS,
-                phase_mix: int = 0) -> list:
+                phase_mix: int = 0, snr_element: float = None,
+                max_exposure: float = None) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"),
                      dtype={"diaObjectId": str, "object_id": str})
@@ -257,6 +301,8 @@ def build_items(night_dir: str, target_date: str, top: int, config,
     shift = (_date.fromisoformat(target_date) - run_d).days
     logger.info("fading %+d day(s) from the %s run to %s", shift,
                 run_d.isoformat(), target_date)
+    if snr_element and max_exposure:
+        df = reachable(df, shift, config, snr_element, max_exposure)
 
     # a ZTF floor pick must give the planner at least one slot (10-min
     # floor + setup) with 10 min of slack
@@ -311,10 +357,12 @@ def build_items(night_dir: str, target_date: str, top: int, config,
         # model (45 min at r = 20, x2.5/mag): on the Dec 15 dry run that asked
         # 16-80 min where the LLAMAS curve says the 10-min floor binds for
         # everything to r ~ 22.3, and the plan held 9 SNe instead of ~20.
-        exp_then = llamas_exposure_minutes(mag_then)
+        exp_then = llamas_exposure_minutes(mag_then, snr_element)
         note = (f"phase {dt_then:+.1f} d at {target_date}; "
                 f"mag {mag_now:.2f}->{mag_then:.2f}; LLAMAS ETC "
                 f"{exp_then:.0f} min"
+                + (f" for S/N {snr_element:g} per resolution element"
+                   if snr_element else "")
                 if math.isfinite(dt_then) else "phase unknown")
         # A warm-up or a ZTF hedge holds a reserved slot at P1 (P0 is kept for
         # interrupts). Unreserved, the greedy pass let 3 of 4 ZTF floor picks
@@ -508,6 +556,13 @@ def main(argv=None) -> int:
                     help="stage at least N SNe of each phase class (early "
                          "to +3 d, mid to +15 d, late after) and give P1 to "
                          "the best 2 of each (0: off)")
+    ap.add_argument("--snr-element", type=float, default=None,
+                    help="exposure to reach this S/N per spectral resolution "
+                         "element (scaled to Chris's ETC); default: the old "
+                         "typing target, S/N 10 per 10-pixel bin")
+    ap.add_argument("--max-exposure", type=float, default=None,
+                    help="with --snr-element: leave out SNe that need more "
+                         "than this many minutes (dark sky)")
     ap.add_argument("--extra", default="",
                     help="CSV of extra reserved calibration visits (e.g. an "
                          "extinction star); see extra_items")
@@ -535,7 +590,9 @@ def main(argv=None) -> int:
                         min_ztf=args.min_ztf, warmups=not args.no_warmups,
                         exclude=[n for n in args.exclude.split(",") if n.strip()],
                         max_warmups=args.max_warmups,
-                        phase_mix=args.phase_mix)
+                        phase_mix=args.phase_mix,
+                        snr_element=args.snr_element,
+                        max_exposure=args.max_exposure)
     # Built before anything is posted, so a bad standard name stops the run
     # with the queue untouched.
     std_items = (standard_items(args.standards, args.bins,

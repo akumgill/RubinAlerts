@@ -25,13 +25,13 @@ def test_factor_is_one_in_dark_sky_at_the_zenith():
 
 def test_bright_source_feels_extinction_faint_source_feels_the_sky():
     # a bright star under a sky twice as bright: almost no change
-    bright = float(sky.exposure_factor(14.0, 1.0, 2.0))
+    bright = float(sky.exposure_factor(11.0, 1.0, 2.0))
     assert 1.0 < bright < 1.01
     # a faint one: nearly twice the time
-    faint = float(sky.exposure_factor(23.0, 1.0, 2.0))
+    faint = float(sky.exposure_factor(24.0, 1.0, 2.0))
     assert 1.8 < faint < 2.0
     # airmass alone hurts both, the bright one through extinction only
-    b15 = float(sky.exposure_factor(14.0, 1.5, 1.0))
+    b15 = float(sky.exposure_factor(10.0, 1.5, 1.0))
     assert math.isclose(b15, 10 ** (0.4 * sky.K_SOURCE * 0.5), rel_tol=0.01)
 
 
@@ -59,7 +59,7 @@ def test_faint_target_costs_less_after_moonset():
     set_ = Time("2026-12-16T04:02")
     before = f[(times < set_) & (times > set_ - 20 * u.min)].mean()
     after = f[(times > set_ + 2 * u.min) & (times < set_ + 20 * u.min)].mean()
-    assert after < 0.85 * before
+    assert after < 0.95 * before
 
 
 def test_zenith_cone_refuses_a_slot_across_transit():
@@ -99,9 +99,10 @@ def test_ut_tag_bounds_the_window():
     assert "during UT 04:00-04:30" in dropped[0][1]
 
 
-def test_reserved_faint_target_waits_for_moonset():
-    """A reserved faint target goes where its exposure costs least: after
-    moonset (04:02 UT), not at its lowest airmass with the moon up."""
+def test_reserved_faint_target_moves_toward_moonset():
+    """A reserved faint target goes where its exposure costs least, which
+    with a 38% moon low in the west means later than its transit-centred
+    slot, so more of it falls after moonset (04:02 UT)."""
     ev, mo = calculate_twilight(DATE)
     cfg = LLAMASConfig()
     t = Target(name="FAINT", ra_deg=58.766, dec_deg=-49.2119, mag=22.8,
@@ -110,13 +111,12 @@ def test_reserved_faint_target_waits_for_moonset():
     obs = compute_observability([t], ev, mo, cfg)
     plan = create_schedule(obs, ev, mo, moon_phase="grey", config=cfg)
     e = next(x for x in plan.scheduled if x.target.name == "FAINT")
-    assert e.start >= Time("2026-12-16T04:00")
     # with the model off it sits on its transit (moon up)
     plan0 = create_schedule(compute_observability([t], ev, mo, cfg), ev, mo,
                             moon_phase="grey",
                             config=LLAMASConfig(exposure_sky_model=False))
     e0 = next(x for x in plan0.scheduled if x.target.name == "FAINT")
-    assert e0.start < Time("2026-12-16T04:00")
+    assert e.start > e0.start + 10 * u.min
 
 
 def test_no_facility_standards_by_default():
@@ -127,3 +127,21 @@ def test_no_facility_standards_by_default():
                            moon_phase="grey")
     assert not plan.standards_start and not plan.standards_end
     assert not plan.standards_mid
+
+
+def test_moon_penalty_follows_the_llamas_etc():
+    """Half moon, 90 deg away at 45 deg altitude, airmass 1.2: the LLAMAS
+    ETC (Chris Stubbs, 2026-12-15) asks WDFS0238-36 (g 18.09) for x1.21 its
+    new-moon time and WDFS0103-00 (g 19.08) for x1.27, and levels off near
+    x1.3 for fainter sources."""
+    zt = math.degrees(math.acos(1 / 1.2))
+    pa = sky.phase_angle_deg(0.5)
+    dark = float(sky.dark_sky_nl(zt))
+    moon = sky.MOON_WEIGHT * float(sky.moon_sky_nl(pa, 90.0, 45.0, zt))
+
+    def ratio(mag):
+        return float(sky.exposure_factor(mag, 1.2, (dark + moon) / 79.0)
+                     / sky.exposure_factor(mag, 1.2, dark / 79.0))
+    assert abs(ratio(18.09) - 1.21) < 0.06
+    assert abs(ratio(19.08) - 1.27) < 0.06
+    assert 1.25 < ratio(22.5) < 1.45

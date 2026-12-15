@@ -277,7 +277,10 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             "shorten": short[0],
             "_saved": short[1],
             "acq": acquisition_note(kind, mag),
-            "note": notes.get(name) or e.get("request_note", ""),
+            "note": "; ".join(x for x in (
+                (f"exposure x{e['moon_factor']:.2f} for the moon"
+                 if (e.get("moon_factor") or 1.0) > 1.02 else ""),
+                notes.get(name) or e.get("request_note", "")) if x),
             "_key": _ut_minutes(start),
         })
     for s in plan.get("standards") or []:

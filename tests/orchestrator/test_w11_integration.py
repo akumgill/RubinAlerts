@@ -93,7 +93,9 @@ def test_partial_target_uses_remaining_time(tmp_path, _pin_airmass):
 
     entry = plan.scheduled[0]
     # Newly charged science ~= remaining (20 min) + overhead, not the full 60.
-    assert entry.charged_minutes < 30.0
+    # The real moon on DATE stretches the remainder (x1.09, sky model), so
+    # the bound scales with it.
+    assert entry.charged_minutes < 30.0 * entry.moon_factor
     # Cumulative now near the full required (within a block).
     assert ledger.cumulative_seconds(t) / 60.0 >= 55.0
 

@@ -142,7 +142,7 @@ def commands(s: dict, api: str, py: str = sys.executable) -> list:
              "--night-dir", s["night_dir"], "--date", str(s["date"]),
              "--api", api, "--top", str(s.get("top", 25)), "--replace"]
     for flag in ("standards", "exclude", "bins", "min_ztf", "max_warmups",
-                 "std_exposure_minutes", "extra"):
+                 "std_exposure_minutes", "extra", "phase_mix"):
         if s.get(flag) not in (None, ""):
             stage += ["--" + flag.replace("_", "-"), str(s[flag])]
     out = [("queue", stage, False)]

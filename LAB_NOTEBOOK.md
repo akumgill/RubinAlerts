@@ -907,6 +907,52 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   UT (X 1.70, inside the ADC's 1.74) would help, noted on the sheet.
   Darks are needed at 30, 140, 200, 220, 250, 300 and 1200 s.
   639 passed, 4 skipped.
+- **Exposure that follows the moon, calibrated to Chris's ETC (Dec 15,
+  after d1eafbe).** Our staged targets' exposures now stretch with the moon
+  over the visit (`moon_scaled_exposures`, cap x2): the visit's mean of
+  (sky with moon / sky without) at the same airmass, from
+  `orchestrator/sky.moon_ratio_grid`. Reserved visits, standards and now
+  anything a person asked for (`asked_exposure`, below) keep their
+  exposure. The run sheet says "exposure x1.27 for the moon".
+  - Chris's tarball (llamas-etc, observe.py: K&S 1991 moon plus ESO
+    SkyCalc colour, measured throughput) was read, not run. Against it on
+    30 red-limited WDs my first model had the moon about 2x too strong for
+    faint targets. Fit: M_EQ 17.75, MOON_WEIGHT 0.35, 12% rms. Half moon
+    now costs x1.29 at r 19 and x1.35 at r 22-23 (was x1.29 to x1.95).
+    Blue-limited stars feel the moon more in his ETC; ours is red-limited.
+  - Tonight: akzd x1.16, akfw x1.27, aidn x1.17, the rest ~1. 2025amlc
+    still 04:01-05:30, after moonset.
+- **Phase mix (Chris and Akum, Dec 15).** `tabletop_night --phase-mix 3`:
+  at least 3 staged SNe each early (<= +3 d), mid (<= +15 d), late; P1 is
+  the best 2 of each. Staged 10 early, 12 mid, 3 late. Planned: early ameg,
+  amnp, amom; mid alag, akzd, akfw, amap; late aidn, akgi. akwc (mid) fell
+  to P2 and a backup.
+- **Conor's two rows on the Dec 15 tab.** 2026anie ("new rising Shadow
+  transient", r 19, 3x900 s) and 2026adpo (r 21.5, 3x1200 s; the note says
+  a Virgo galaxy, but RA 56.3 Dec -35.6 is Fornax). Local copy, each case
+  re-imported with --reserve 2025amlc:
+  - As backups (the default) or promoted to P1: plan unchanged. A 54 or
+    69 min visit loses to our 20 min ones.
+  - Reserved, 2026anie alone: it takes 04:01-04:55 and 2025amlc drops out.
+    2026anie transits 6 deg from the zenith; the 10 deg cone blocks it
+    01:54-03:08, so its only room was 2025amlc's.
+  - Both: possible if extinction visit 3's tag widens to 03:30-04:38 and
+    the WDFS0238 high leg is tagged 05:43-06:15. Then 2026anie 03:09-04:03,
+    BB 04:03, 2025amlc 04:14-05:43, WDFS high at X 1.63 (closer to Chris's
+    "over at two airmasses"). Lost: akfw, amnp, amom (two of three early).
+  - 2026adpo: no room without dropping four more. Backup.
+- **Fixed: a crowded-out reserved target was reported "not observable".**
+  The bridge used one reason for both planner failures. Now: "reserved,
+  observable 01:12-07:11, but no free slot that long: the other reserved
+  visits fill its window".
+- **Fixed: the moon stretched other people's requests.** Conor's 3x1200 s
+  came out 3x1440 s. The bridge tags a requested row `asked_exposure`
+  (zero-weight keyword, like `warmup`) and the planner leaves it alone.
+  A ledger test's 30-min bound now scales with the moon factor. 641
+  passed, 4 skipped.
+- **Our rows for the group sheet** (Chris: so people see we have a plan):
+  nights/dec15_cuts_stage/sheet_rows_ours.tsv, tab-separated in the tab's
+  column order, for Akum to paste. No Sheets editor connector here.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

@@ -89,6 +89,13 @@ class LLAMASConfig:
     # targets wait for moonset and bright ones take the moon (Chris Stubbs,
     # 2026-12-15). Visit LENGTHS stay as sized; only where they go changes.
     exposure_sky_model: bool = True
+    # ...and the moon lengthens a greedy-fill visit's exposure: the S/N
+    # calculator sizes for dark sky, so a visit under the moon is scaled by
+    # how much longer it needs there (sky.moon_ratio_grid), capped. Dec 15,
+    # 38% moon: x1.35-1.72 for r ~ 22 targets before moonset, x1.0 after.
+    # Reserved visits (requests, standards) keep the exposure asked for.
+    moon_scaled_exposures: bool = True
+    moon_exposure_max_factor: float = 2.0
 
     # Zenith cone of avoidance: Baade's alt-az mount cannot track through
     # the zenith, so no visit may pass within this many degrees of it (Chris

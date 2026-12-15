@@ -116,6 +116,8 @@ class ScheduledEntry:
     # acquisition buffer). Tracked separately from padding (gap-fill) and
     # pooled into the shared-ops proration; never billed per-target.
     ops_minutes: float = 0.0
+    # exposure scaled for the moon at this slot (config.moon_scaled_exposures)
+    moon_factor: float = 1.0
 
 
 @dataclass

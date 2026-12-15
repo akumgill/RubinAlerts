@@ -243,6 +243,9 @@ def test_a_persons_target_keeps_its_frames_and_is_never_shortened(client):
 
     amin = by["2026amin"]
     assert amin["n_exp"] == 3 and amin["exp_sec"] >= 1200
+    # as asked: the moon stretches only our own targets (it made 1440 s)
+    if "utc" in amin:
+        assert amin["exp_sec"] == 1200 and amin.get("moon_factor", 1.0) == 1.0
     assert amin["requested_by"] == "Conor"
     assert amin["request_note"] == "rising shadow transient"
     assert amin.get("shorten_to") in (None, "no")

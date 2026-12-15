@@ -472,3 +472,24 @@ def test_reserved_slot_is_separate_from_priority(client, tmp_path):
     wu = t(reserved=True, notes="warm-up (bright TNS SN Ia); x")
     assert _keywords_for(wu, _is_reserved(wu)) == "mandatory; warmup"
     assert _keywords_for(t(), _is_reserved(t())) == ""
+
+
+def test_reserved_target_crowded_out_says_so(client):
+    """Two reserved targets that each need most of the same short UT window:
+    the second cannot fit. Its overflow reason must say the other reserved
+    visits took the slot, not that the target is unobservable (Dec 15: Conor's
+    2026anie, held a slot, crowded out 2025amlc and the plan blamed amlc's
+    airmass)."""
+    for name, ra in (("crowdA", 334.0), ("crowdB", 336.0)):
+        client.post("/v1/targets", headers=STUBBS, json=[
+            _item(name, ra=ra, dec=-50.0, priority="P1", reserved=True,
+                  mag=18.0, exposure_minutes=30,
+                  notes="held a slot [UT 03:00-03:40]")])
+    plan = client.get("/v1/plan/preview?date=2026-09-20&instrument=LLAMAS",
+                      headers=STUBBS).json()
+    scheduled = {e["target"] for e in plan["timeline"]}
+    over = {o["target"]: o["reason"] for o in plan["overflow"]}
+    assert len(scheduled & {"crowdA", "crowdB"}) == 1
+    (lost,) = {"crowdA", "crowdB"} - scheduled
+    assert "not observable" not in over[lost]
+    assert "other reserved visits" in over[lost]

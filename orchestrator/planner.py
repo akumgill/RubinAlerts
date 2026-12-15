@@ -341,6 +341,30 @@ def _ut_window(t, evening: Time, morning: Time) -> Optional[tuple]:
     return (a, b) if b > a else None
 
 
+def _own_band(t) -> bool:
+    """True for a target with its own airmass band (a standard's leg, an
+    extinction-star visit): it is there for its airmass."""
+    return any(isinstance(v, (int, float)) and math.isfinite(v)
+               for v in (getattr(t, 'airmass_min', float('nan')),
+                         getattr(t, 'airmass_max', float('nan'))))
+
+
+def _moon_ratio(t, times, config) -> np.ndarray:
+    """sky.moon_ratio_grid for ``t`` on ``times`` (the moon track cached)."""
+    from .sky import moon_ratio_grid, phase_angle_deg
+    frame, moon, illum = _moon_track(times, config.location)
+    mag = getattr(t, 'mag', float('nan'))
+    try:
+        mag = float(mag)
+    except (TypeError, ValueError):
+        mag = float('nan')
+    return moon_ratio_grid(
+        t.coord, times, config.location, mag, moon, phase_angle_deg(illum),
+        seeing_area_exponent=float(getattr(config, 'airmass_time_exponent',
+                                           1.2)),
+        frame=frame)
+
+
 def _exposure_factor_grid(t, times, config) -> np.ndarray:
     """Time a visit to ``t`` needs at each of ``times``, relative to dark sky
     at the zenith (orchestrator/sky.py: airmass, moonlight, seeing)."""
@@ -815,7 +839,11 @@ def reorder_for_airmass(entries: list, fixed_names: set, blocks: list,
                 gain = np.where(np.isfinite(F) & (F > 0), 1.0 / F, 0.0)
             else:
                 gain = np.where(np.isfinite(X), X ** -p, 0.0)
+        R = (_moon_ratio(t, times, config)
+             if getattr(config, 'moon_scaled_exposures', False)
+             and not _own_band(t) else None)
         info[id(e)] = {
+            'R': R, 'mf': float(getattr(e, 'moon_factor', 1.0) or 1.0),
             'dur': (e.end - e.start).to_value(u.min),
             'exp': e.n_exp * e.exp_sec / 60.0,
             'ws': _m(t.window_start) if t.window_start is not None else 0.0,
@@ -843,7 +871,11 @@ def reorder_for_airmass(entries: list, fixed_names: set, blocks: list,
         return (s >= d['ws'] - eps and s + d['dur'] <= d['we'] + 1e-3
                 and s + d['dur'] <= night + 1e-3 and i1 < n
                 and bool(d['ok'][i0:i1 + 1].all())
-                and _mean_x(e, s) <= worst)
+                and _mean_x(e, s) <= worst
+                # its exposure was sized for the moon where the greedy put
+                # it: never into more moonlight than that
+                and (d['R'] is None
+                     or float(d['R'][i0:i1 + 1].mean()) <= d['mf'] + 0.03))
 
     # Gaps: runs of greedy visits with no reserved block between them. A gap
     # runs from the end of the block before it (or twilight) to the start of
@@ -1171,6 +1203,29 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     n_grid = int(math.ceil((morning - evening).to_value(u.min))) + 2
     grid = evening + np.arange(n_grid) * u.min
     sky_model = bool(getattr(config, 'exposure_sky_model', False))
+    moon_scaled = bool(getattr(config, 'moon_scaled_exposures', False))
+    moon_cap = float(getattr(config, 'moon_exposure_max_factor', 2.0))
+    _moon_ratio_cache = {}
+
+    def _moon_scaled(t, start, exp_min):
+        """(exposure, factor): ``t``'s dark-sky exposure scaled by what the
+        moon costs over a visit starting at ``start`` (capped)."""
+        # A person's request keeps the exposure they asked for (2026anie's
+        # 3 x 900 s stays 3 x 900 s); the moon scales only our own targets.
+        if (not moon_scaled or _own_band(t) or not math.isfinite(exp_min)
+                or 'asked_exposure' in (getattr(t, 'keywords', None) or [])):
+            return exp_min, 1.0
+        R = _moon_ratio_cache.get(t.name)
+        if R is None:
+            R = _moon_ratio_cache[t.name] = _moon_ratio(t, grid, config)
+        i0 = max(0, int(round((start - evening).to_value(u.min))))
+        f = 1.0
+        for _ in range(2):        # a longer visit sees a different moon
+            n = int(math.ceil(exp_min * f + config.visit_overhead_minutes))
+            seg = R[i0:i0 + n + 1]
+            f = float(np.mean(seg)) if len(seg) else 1.0
+            f = min(max(f, 1.0), moon_cap)
+        return exp_min * f, f
 
     def _cheapest_slot(t, dur, win_start, win_end, preferred, warmup):
         """Start (Time) of the free slot in [win_start, win_end] where ``t``
@@ -1188,10 +1243,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         # A target with its own airmass band (a standard's leg, an
         # extinction-star visit) is there FOR its airmass: lowest in the
         # band, as before. Science goes where its exposure costs least.
-        own_band = any(isinstance(v, (int, float)) and math.isfinite(v)
-                       for v in (getattr(t, 'airmass_min', float('nan')),
-                                 getattr(t, 'airmass_max', float('nan'))))
-        if sky_model and not own_band:
+        if sky_model and not _own_band(t):
             F = _exposure_factor_grid(t, grid, config)
         else:
             with np.errstate(divide='ignore', invalid='ignore'):
@@ -1391,6 +1443,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             exp_min = t.exposure_minutes
             if not math.isfinite(exp_min):
                 exp_min = config.fallback_exposure_minutes
+            exp_min, _ = _moon_scaled(t, current, exp_min)
 
             # Per-target operations time: acquisition buffer + slew from the
             # previous pointing (wide-sky plans jump across the hemisphere;
@@ -1509,6 +1562,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             exp_min = best.exposure_minutes
             if not math.isfinite(exp_min):
                 exp_min = config.fallback_exposure_minutes
+            exp_min, best_moon_f = _moon_scaled(best, current, exp_min)
             dur = (exp_min + config.visit_overhead_minutes + best_ops_min) * u.minute
 
             # Gap fill: check if next target's window_start leaves a small gap
@@ -1572,6 +1626,7 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                 charged_minutes=charged_min,
                 padding_minutes=max(0.0, padding_min - best_ops_min),
                 ops_minutes=best_ops_min,
+                moon_factor=best_moon_f,
             )
             scheduled_entries.append(entry)
             sched_science_min[best.program] = (

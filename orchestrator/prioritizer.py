@@ -86,6 +86,10 @@ KEYWORD_WEIGHTS = {
     # the target at the start of its window instead of at transit (the
     # pipeline's setup-check targets, observed first).
     'warmup': 0.0,
+    # Scheduling tag, no score weight: a person asked for this exposure (the
+    # group sheet, a named requester). The planner keeps it as asked and
+    # does not stretch it for the moon.
+    'asked_exposure': 0.0,
 }
 
 # Override ("non-negotiable") tags. These are NOT additive weights — they set

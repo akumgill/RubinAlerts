@@ -193,9 +193,54 @@ def pick_rows(df, top: int, min_ztf: int = 0, usable=None):
     return picked.sort_values("score_rate", ascending=False), set(best_ztf.index)
 
 
+# Phase classes for --phase-mix (days from peak on the observing night).
+# Chris Stubbs and Akum, Dec 15: sample SNe Ia early, mid and late, not just
+# the young ones the merit favours.
+PHASE_CLASSES = (("early", 3.0), ("mid", 15.0), ("late", float("inf")))
+P1_PER_CLASS = 2
+
+
+def phase_class(dt: float):
+    """'early' (up to +3 d), 'mid' (to +15 d), 'late' (after), or None."""
+    if not (isinstance(dt, (int, float)) and math.isfinite(dt)):
+        return None
+    return next(name for name, top in PHASE_CLASSES if dt <= top)
+
+
+def phase_balance(picked, df, n: int, dt_of, usable=None):
+    """``picked`` (rows in rank order) with at least ``n`` rows of each phase
+    class where ``df`` has them: the best-ranked missing rows of a short
+    class come in, each replacing the lowest-ranked row of the class with the
+    most rows. ``dt_of(row)`` is the phase on the night; ``usable(row)``
+    filters newcomers to what the planner can place tonight."""
+    import pandas as pd
+    picked = picked.copy()
+    for cls, _ in PHASE_CLASSES:
+        have = picked[picked.apply(lambda r: phase_class(dt_of(r)) == cls,
+                                   axis=1)]
+        need = n - len(have)
+        if need <= 0:
+            continue
+        pool = df.drop(picked.index, errors="ignore")
+        pool = pool[pool.apply(lambda r: phase_class(dt_of(r)) == cls, axis=1)]
+        if usable is not None and len(pool):
+            pool = pool[pool.apply(usable, axis=1)]
+        for idx, row in pool.head(need).iterrows():
+            counts = picked.apply(lambda r: phase_class(dt_of(r)),
+                                  axis=1).value_counts()
+            donor = counts.idxmax()
+            if counts[donor] <= n:
+                break
+            out = picked[picked.apply(lambda r: phase_class(dt_of(r)) == donor,
+                                      axis=1)].index[-1]
+            picked = pd.concat([picked.drop(out), df.loc[[idx]]])
+    return picked.sort_values("score_rate", ascending=False)
+
+
 def build_items(night_dir: str, target_date: str, top: int, config,
                 min_ztf: int = 0, warmups: bool = True,
-                exclude=(), max_warmups=DEFAULT_MAX_WARMUPS) -> list:
+                exclude=(), max_warmups=DEFAULT_MAX_WARMUPS,
+                phase_mix: int = 0) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"),
                      dtype={"diaObjectId": str, "object_id": str})
@@ -220,6 +265,28 @@ def build_items(night_dir: str, target_date: str, top: int, config,
         df, top, min_ztf,
         usable=lambda r: usable_minutes(r["ra"], r["dec"], target_date,
                                         config) >= need)
+    def _dt_then(r):
+        dt = r.get("delta_t")
+        return (float(dt) + shift if isinstance(dt, (int, float))
+                and math.isfinite(dt) else float("nan"))
+    p1 = None
+    if phase_mix > 0:
+        df_sci = df[~df.apply(_is_warmup, axis=1)].sort_values(
+            "score_rate", ascending=False)
+        picked = phase_balance(
+            picked, df_sci, phase_mix, _dt_then,
+            usable=lambda r: usable_minutes(r["ra"], r["dec"], target_date,
+                                            config) >= need)
+        # P1: the best P1_PER_CLASS of each phase class, so the planner's
+        # top tier samples early, mid and late
+        p1, seen = set(), {}
+        for idx, r in picked.iterrows():
+            c = phase_class(_dt_then(r))
+            if c and seen.get(c, 0) < P1_PER_CLASS:
+                p1.add(idx)
+                seen[c] = seen.get(c, 0) + 1
+        logger.info("phase mix: %s", picked.apply(
+            lambda r: phase_class(_dt_then(r)), axis=1).value_counts().to_dict())
     rows = [(r, "science", i) for i, (_, r) in enumerate(picked.iterrows())]
     if warmups:
         wu = pick_warmups(df, max_warmups, shift)
@@ -262,6 +329,11 @@ def build_items(night_dir: str, target_date: str, top: int, config,
         elif r.name in hedged:
             priority, reserved = "P1", True
             note = "ZTF slot (hedge); " + note
+        elif p1 is not None:
+            priority = "P1" if r.name in p1 else "P2"
+            c = phase_class(dt_then)
+            if c:
+                note = f"{c} phase; " + note
         else:
             priority = "P1" if i < 6 else "P2"
         items.append({
@@ -432,6 +504,10 @@ def main(argv=None) -> int:
                     help="comma-separated Boyd standards to ladder (optional)")
     ap.add_argument("--bins", default="1.0-1.2,1.5-1.74")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
+    ap.add_argument("--phase-mix", type=int, default=0,
+                    help="stage at least N SNe of each phase class (early "
+                         "to +3 d, mid to +15 d, late after) and give P1 to "
+                         "the best 2 of each (0: off)")
     ap.add_argument("--extra", default="",
                     help="CSV of extra reserved calibration visits (e.g. an "
                          "extinction star); see extra_items")
@@ -458,7 +534,8 @@ def main(argv=None) -> int:
     items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG,
                         min_ztf=args.min_ztf, warmups=not args.no_warmups,
                         exclude=[n for n in args.exclude.split(",") if n.strip()],
-                        max_warmups=args.max_warmups)
+                        max_warmups=args.max_warmups,
+                        phase_mix=args.phase_mix)
     # Built before anything is posted, so a bad standard name stops the run
     # with the queue untouched.
     std_items = (standard_items(args.standards, args.bins,

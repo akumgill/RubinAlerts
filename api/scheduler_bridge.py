@@ -173,11 +173,17 @@ def _keywords_for(target, mandatory: bool) -> str:
     """Planner keywords for a queue row. Reserved -> mandatory; a reserved
     row whose notes start "warm-up" also gets ``warmup``, which the planner
     places first, at the start of its window (scripts/tabletop_night stages
-    warm-ups so)."""
-    if not mandatory:
-        return ""
-    notes = str(getattr(target, "notes", "") or "").lstrip().lower()
-    return "mandatory; warmup" if notes.startswith("warm-up") else "mandatory"
+    warm-ups so). A row a person asked for gets ``asked_exposure``: the
+    planner keeps their exposure and does not stretch it for the moon."""
+    kw = []
+    if mandatory:
+        kw.append("mandatory")
+        notes = str(getattr(target, "notes", "") or "").lstrip().lower()
+        if notes.startswith("warm-up"):
+            kw.append("warmup")
+    if "@am" not in (getattr(target, "name", "") or "") and request_fields(target):
+        kw.append("asked_exposure")
+    return "; ".join(kw)
 
 
 def _materialize_csv(targets, path: str) -> None:
@@ -466,6 +472,8 @@ def preview_plan(service, date: str, moon: str = None,
                         else round((e.end - e.start).to_value("min"), 1),
             "airmass": None if not math.isfinite(e.airmass) else round(e.airmass, 2),
             "n_exp": n_exp, "exp_sec": exp_sec,
+            # exposure scaled up for the moon at this slot (1.0: dark sky)
+            "moon_factor": round(float(getattr(e, "moon_factor", 1.0) or 1.0), 2),
             "shorten_to": _shorten_to(tgt, e),
             **_window(tgt, e.charged_minutes),
             **request_fields(asked),
@@ -491,11 +499,22 @@ def preview_plan(service, date: str, moon: str = None,
                                + cfg.visit_overhead_minutes))
         row.update(request_fields(asked))
         overflow.append(row)
+    # Two ways a reserved target misses: no window at all, or a window that
+    # the other reserved visits fill (the planner places them one by one).
+    # Until 2026-12-15 both read "not observable", which sent you to the
+    # target's airmass when the fix was to move another reserved visit.
     for tgt in getattr(plan, "unschedulable_mandatory", []):
+        if tgt.window_start is None or tgt.window_end is None:
+            reason = ("reserved but not observable tonight (never inside its "
+                      "airmass range, or always too near the moon)")
+        else:
+            reason = (f"reserved, observable {_hhmm(tgt.window_start)}-"
+                      f"{_hhmm(tgt.window_end)}, but no free slot that long: "
+                      "the other reserved visits fill its window")
         overflow.append({
             "target": tgt.name, "program": tgt.program,
             "tier": _tier_of(tgt, id_to_tier),
-            "reason": "reserved but not observable tonight (never inside its airmass range, or always too near the moon)",
+            "reason": reason,
         })
     # Ruled out by tonight's sky before ranking (never inside the requested
     # airmass range, or too short a window). Without this the target would be

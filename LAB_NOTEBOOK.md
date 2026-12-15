@@ -852,6 +852,61 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   notes.yaml), nightly and funnel_history.jsonl (the daily selection). The
   other 34 entries (446 MB, not in git) are in the Trash as
   RubinAlerts_nights_20261215.
+- **Re-plan after the Dec 15 meeting with Chris (14:01 UT) and his email
+  "stuff for Llamas".** What he asked for: our own white dwarfs, not LCO's
+  bright standards; one featureless white dwarf walked across the night 4-5
+  times for extinction ("completely common mode in the spectrum of that
+  star"); "the flux calibrator close to zenith and over at two airmasses";
+  faint targets, 2025amlc above all, after moonset; exposure that follows
+  the moon; a 10 deg zenith cone (Baade is alt-az). The group meeting at
+  15:02 said the same: HST-calibrated (Boyd) white dwarfs for flux,
+  featureless blackbody white dwarfs for the atmosphere. Code:
+  - orchestrator/sky.py: the time a visit needs, relative to dark sky at the
+    zenith, T/T0 = (s a + b) / ((s + 1) a^2): source s = 10^(-0.4 (m - 20.4))
+    over the sky in the aperture, transmission a (0.12 mag/airmass), sky b
+    = dark sky plus Krisciunas & Schaefer moonlight, times X^1.2 for
+    seeing. Dec 15, 38% moon: 2025amlc (g 22.8) 1.8 at 02:12, 1.2 just after
+    moonset; WDFS0238 (G 18.2) 1.09 vs 1.07. A shape, not a calibration (V
+    band, LLAMAS is 350-970 nm).
+  - config.exposure_sky_model (on): the airmass reorder costs visits by 1/T
+    instead of X^-1.2, and a reserved science visit goes to the minute
+    where its mean T is least (every minute of its window scanned, checked
+    minute by minute for band, moon, cone and UT tag; the old nearest-free
+    rule is the fallback). A target with its own airmass band (a standard's
+    leg, an extinction visit) is placed by airmass as before: it is there
+    for its airmass. Lengths are unchanged; only placement moves.
+  - config.zenith_avoid_deg = 10: refused in the reserved pass, the greedy
+    fill, gap fill, the end-of-night stretch and the reorder.
+  - "[UT hh:mm-hh:mm]" in a target's notes pins it to that stretch
+    (_find_window masks it; compute_observability drops it, with the reason,
+    if its band is never met there).
+  - config.facility_standards = False: no CD-34d241 / LTT1020 / HILT600.
+    That also ends the LTT1020 timing question (and its 9-20 min of idle).
+  - tabletop_night: --standards takes "NAME:minutes"; --extra CSV posts
+    reserved calibration visits (restage_prod passes both from stage.yaml).
+    Warm-ups opening together go in the order their windows close.
+  - Run sheet: the visits of a non-Boyd airmass-binned star say "extinction
+    star"; the plan carries each target's band (g for the Cooke star).
+  Staging (nights/dec15_cuts_stage): extinction star BB060432-365105 (Cooke
+  2026, g 17.43; Chris's pick), 5 visits of 3x30 s (his 90 s, half moon), each
+  with its own band (the queue dedups by position and band) and UT tag:
+  01:12 (X 1.51, the first warm-up), 02:38 (1.17), 03:50 (1.05, done by
+  moonset), 06:30 (1.06), 07:49 (1.23). It transits 8 deg from the zenith at
+  05:08, inside the cone 04:39-05:39. Its PM (Dec -0.112"/yr) is in
+  ref/standard_proper_motions.csv. One flux standard, WDFS0238-36, at
+  3x140 s (Chris's 420 s for a half moon): 02:17 at X 1.02 (just out of the
+  cone) and 05:32 at 1.55. Akum's catch: I first kept WDFS0956-38 too, but
+  "one star many times" was about the extinction star, and for flux Chris
+  said "the flux calibrator", singular. WDFS0956's high leg was in any case
+  only possible 04:35-05:09, inside 2025amlc's slot.
+  Local plan (port 8904, demo key): 18 visits, 6.19 h of science as before
+  the meeting; 2025amlc 04:01-05:30 at X 1.09-1.23 (was 02:15-03:44, moon
+  up); AT 2026amap kept; ajis, allh and the P1 risers amas, ameh are
+  backups. Calibration is 86 min (5 x 10.7 + 2 x 16.2). The planner warns
+  the extinction span is only 0.46 (1.05-1.51); a twilight visit at 00:50
+  UT (X 1.70, inside the ADC's 1.74) would help, noted on the sheet.
+  Darks are needed at 30, 140, 200, 220, 250, 300 and 1200 s.
+  639 passed, 4 skipped.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

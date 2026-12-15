@@ -80,6 +80,27 @@ class LLAMASConfig:
     # reorder move a P1 later for airmass (Dec 15 with 2025amlc: 31.1 min
     # lost to airmass with the rule, 28.3 without, AT2026akwc 01:52 -> 05:51).
     reorder_keeps_priority: bool = True
+    # Exposure time through the night (orchestrator/sky.py). A visit's time
+    # to its S/N changes with airmass and with the moon: a faint target is
+    # sky-limited and needs ~1.8x its dark time at 40% moon, a bright one
+    # barely notices. On, the reorder's cost and a reserved visit's slot use
+    # that model (source extinction, dark sky, Krisciunas & Schaefer
+    # moonlight, seeing) in place of X**airmass_time_exponent, so faint
+    # targets wait for moonset and bright ones take the moon (Chris Stubbs,
+    # 2026-12-15). Visit LENGTHS stay as sized; only where they go changes.
+    exposure_sky_model: bool = True
+
+    # Zenith cone of avoidance: Baade's alt-az mount cannot track through
+    # the zenith, so no visit may pass within this many degrees of it (Chris
+    # Stubbs, 2026-12-15: 10 deg, airmass 1.0154). 0 disables.
+    zenith_avoid_deg: float = 10.0
+
+    # LCO's bright facility standards (CD-34d241, LTT1020, HILT600...) at
+    # the start, middle and end of the night. Off since 2026-12-15: MAGNETS
+    # calibrates on its own Boyd et al. white dwarfs and an extinction star,
+    # queued as reserved targets ("We will definitely use our standards, the
+    # Boyd et al. standards", Chris Stubbs).
+    facility_standards: bool = False
 
     # Moon avoidance. A slot is refused while the moon is above the horizon,
     # at least moon_avoid_min_illum lit, and within moon_min_sep_deg of the

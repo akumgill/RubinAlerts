@@ -9,6 +9,7 @@ airmass is monkeypatched constant so ephemeris swings don't interfere. No
 network.
 """
 
+import numpy as np
 import logging
 
 import astropy.units as u
@@ -178,6 +179,9 @@ def test_warmup_is_reserved_first_at_the_window_start(monkeypatch):
     import orchestrator.planner as planner_mod
     monkeypatch.setattr(planner_mod, '_get_airmass',
                         lambda coord, time, location: 1.1)
+    # the reserved pass checks every minute on a grid: same fake airmass
+    monkeypatch.setattr(planner_mod, '_get_airmass_grid',
+                        lambda coord, times, location: np.full(len(times), 1.1))
     evening, morning = calculate_twilight(DATE)
     warm = _windowed_target('WARM', 20.0, -29.0, evening, morning,
                             exp_min=10.0, priority=4, mandatory=True)

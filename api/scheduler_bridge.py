@@ -451,6 +451,10 @@ def preview_plan(service, date: str, moon: str = None,
             "warmup": "warmup" in (getattr(tgt, "keywords", None) or []),
             "ra": round(tgt.ra_deg, 4), "dec": round(tgt.dec_deg, 4),
             "mag": None if not math.isfinite(tgt.mag) else round(tgt.mag, 1),
+            # the magnitude's band as submitted (Gaia G for the WDFS legs, g
+            # for the Cooke extinction star), so the run sheet can say it
+            "band": getattr(queued.get((tgt.program, tgt.name)), "band",
+                            None) or None,
             # Shutter-open time. Every consumer (plan table, exports, the
             # request package) splits this into sub-exposures, so it must not
             # include the setup overhead: the charged figure did, and turned

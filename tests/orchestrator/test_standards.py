@@ -85,7 +85,8 @@ def test_mid_standards_lie_between_science_observations(tmp_path):
     """Through create_schedule, mid standards fall in time between the first
     and last scheduled science observations on a long night."""
     path = _write_standards(tmp_path)
-    config = LLAMASConfig(standard_interleave_hours=3.5)
+    config = LLAMASConfig(standard_interleave_hours=3.5,
+                          facility_standards=True)
     evening, morning = _night(8.0)
 
     # Many science targets spread across the RAs that transit during this

@@ -53,12 +53,34 @@ logger = logging.getLogger(__name__)
 
 PROD_API = "https://magnets-collab.onrender.com"
 
+def _is_wdfs(name: str) -> bool:
+    """A Boyd et al. flux standard's leg (the rest of the airmass-binned
+    calibration visits are extinction-star visits, e.g. BB060432-365105)."""
+    base = str(name).split("@am")[0].upper()
+    return base.startswith("WDFS") or base in _boyd_names()
+
+
+_BOYD: set = set()
+
+
+def _boyd_names() -> set:
+    if not _BOYD:
+        import csv
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "ref", "boyd2025_wdfs_standards.csv")
+        if os.path.exists(path):
+            with open(path) as f:
+                rows = csv.reader(l for l in f if not l.startswith("#"))
+                _BOYD.update(r[0].strip().upper() for r in rows if r)
+    return _BOYD
+
+
 RULES = [
     "Each visit: Catalog tab, pick the name, Send to TCS (Both to Observe "
     "and TCS), tell the TO. When TCS and ADC are green: Observe tab, Single, "
     "SLOW, the frames below, Start. Then ObsLog: Load, comment, Save to FITS.",
-    "WDFS legs are mandatory and tied to their airmass. Take them at their "
-    "time; if something has to go, drop a science target.",
+    "WDFS and extinction-star legs are mandatory and tied to their airmass. "
+    "Take them at their time; if something has to go, drop a science target.",
     "Past a target's latest start, skip it: it sets below its airmass limit "
     "before the visit can finish. For a WDFS leg the latest start is only the "
     "edge of its airmass bin: a few minutes late moves the airmass by about "
@@ -237,7 +259,8 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
         # a target a person asked for (the plan names who): their exposure is
         # never shortened, and the row says whose it is
         asked = "requested_by" in e
-        what = {"wdfs": f"WDFS leg, airmass {_bin_text(name)}" if b else "",
+        what = {"wdfs": (f"{'WDFS leg' if _is_wdfs(name) else 'extinction star'}"
+                         f", airmass {_bin_text(name)}") if b else "",
                 "warm-up": "warm-up (SN Ia)",
                 "science": f"science {e.get('tier') or ''}".strip()}[kind]
         if asked and kind == "science":

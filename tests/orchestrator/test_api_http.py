@@ -83,17 +83,18 @@ def test_add_in_queue_reprioritize_remove(client):
 
 def test_multiprogram_shared_queue_deterministic(client):
     # Two accounts submit to the shared queue for a FIXED, observable night
-    # (coords near LCO zenith on 2026-08-15 -> all well up, low airmass, so
-    # priority drives the order deterministically). Budget is uniform/full for
+    # (coords 16 deg south of LCO's zenith on 2026-08-15 -> all well up, low
+    # airmass, outside the 10 deg zenith cone, so priority drives the order
+    # deterministically). Budget is uniform/full for
     # both programs (no usage), so the outcome is fully determined by priority +
     # observability.
     assert client.post("/v1/targets", headers=STUBBS, json=[
-        {"name": "S-hi", "ra": 285.0, "dec": -30.0, "priority": "P1", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
-        {"name": "S-lo", "ra": 290.0, "dec": -30.0, "priority": "P4", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
+        {"name": "S-hi", "ra": 285.0, "dec": -45.0, "priority": "P1", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
+        {"name": "S-lo", "ra": 290.0, "dec": -45.0, "priority": "P4", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
     ]).status_code == 200
     assert client.post("/v1/targets", headers=UA, json=[
-        {"name": "U-hi", "ra": 295.0, "dec": -30.0, "priority": "P1", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
-        {"name": "U-lo", "ra": 300.0, "dec": -30.0, "priority": "P3", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
+        {"name": "U-hi", "ra": 295.0, "dec": -45.0, "priority": "P1", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
+        {"name": "U-lo", "ra": 300.0, "dec": -45.0, "priority": "P3", "instrument": "LLAMAS", "mag": 19.0, "exposure_minutes": 30},
     ]).status_code == 200
 
     p = client.get("/v1/dashboard?date=2026-08-15&instrument=LLAMAS", headers=STUBBS).json()["plan"]

@@ -268,9 +268,100 @@ def _am_ok(t, am: float, config) -> bool:
     return lo <= am <= hi
 
 
+def _zenith_cone_deg(config) -> float:
+    cone = getattr(config, 'zenith_avoid_deg', 0.0) if config else 0.0
+    return float(cone) if cone and cone > 0 else 0.0
+
+
+def _zenith_x(config) -> float:
+    """Airmass at the edge of the zenith cone (1.0 when the cone is off)."""
+    cone = _zenith_cone_deg(config)
+    return 1.0 / math.cos(math.radians(cone)) if cone else 1.0
+
+
+def _zenith_clear(coord: SkyCoord, start: Time, end: Time, config) -> bool:
+    """True if a visit over [start, end] stays outside the zenith cone
+    (config.zenith_avoid_deg). The zenith distance is smallest at transit,
+    so: a slot that contains the meridian crossing is refused whenever
+    |dec - lat| < cone, and any other slot is checked at its two ends.
+    Hour angles come from GMST and the J2000 position: precession moves the
+    star ~0.4 deg, small against a 10 deg cone."""
+    cone = _zenith_cone_deg(config)
+    if not cone:
+        return True
+    lat = config.location.lat.deg
+    dec = coord.dec.deg
+    if abs(dec - lat) >= cone:
+        return True
+    lon = config.location.lon.deg
+
+    def _ha(t):
+        gmst = (280.46061837 + 360.98564736629 * (t.jd - 2451545.0)) % 360.0
+        return (gmst + lon - coord.ra.deg + 180.0) % 360.0 - 180.0
+
+    h0, h1 = _ha(start), _ha(end)
+    if h0 <= 0.0 <= h1:
+        return False
+    sp, cp = math.sin(math.radians(lat)), math.cos(math.radians(lat))
+    sd, cd = math.sin(math.radians(dec)), math.cos(math.radians(dec))
+    for h in (h0, h1):
+        cz = sp * sd + cp * cd * math.cos(math.radians(h))
+        if math.degrees(math.acos(max(-1.0, min(1.0, cz)))) < cone:
+            return False
+    return True
+
+
+# A target's notes can pin it to a stretch of the night: "[UT 01:12-01:40]"
+# (an extinction-star visit at high airmass, early). The planner keeps the
+# visit inside that stretch, as it keeps it inside its airmass band.
+_UT_TAG = re.compile(r'\[\s*UT\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*\]',
+                     re.IGNORECASE)
+
+
+def _ut_window(t, evening: Time, morning: Time) -> Optional[tuple]:
+    """(start, end) Times of the [UT hh:mm-hh:mm] tag in ``t.notes`` on this
+    night, or None. Each time is taken on the date that puts it within 12 h
+    of the middle of the night, so a stretch can cross 00:00 UT."""
+    m = _UT_TAG.search(str(getattr(t, 'notes', '') or ''))
+    if not m:
+        return None
+    h0, m0, h1, m1 = (int(x) for x in m.groups())
+    mid = evening + (morning - evening) / 2
+    day = Time(mid.iso[:10], scale='utc')
+
+    def _at(h, mi):
+        x = day + (h * 60 + mi) * u.min
+        if (x - mid).to_value(u.hour) > 12:
+            x = x - 1 * u.day
+        elif (mid - x).to_value(u.hour) > 12:
+            x = x + 1 * u.day
+        return x
+
+    a, b = _at(h0, m0), _at(h1, m1)
+    return (a, b) if b > a else None
+
+
+def _exposure_factor_grid(t, times, config) -> np.ndarray:
+    """Time a visit to ``t`` needs at each of ``times``, relative to dark sky
+    at the zenith (orchestrator/sky.py: airmass, moonlight, seeing)."""
+    from .sky import exposure_factor_grid, phase_angle_deg
+    frame, moon, illum = _moon_track(times, config.location)
+    mag = getattr(t, 'mag', float('nan'))
+    try:
+        mag = float(mag)
+    except (TypeError, ValueError):
+        mag = float('nan')
+    return exposure_factor_grid(
+        t.coord, times, config.location, mag, moon, phase_angle_deg(illum),
+        seeing_area_exponent=float(getattr(config, 'airmass_time_exponent',
+                                           1.2)),
+        frame=frame)
+
+
 def _find_window(coord: SkyCoord, evening: Time, morning: Time,
                  location, max_airmass: float,
-                 min_airmass: float = 1.0, config=None) -> tuple:
+                 min_airmass: float = 1.0, config=None,
+                 ut_window: Optional[tuple] = None) -> tuple:
     """Find the observable window for a target.
 
     ``min_airmass``/``max_airmass`` bound the target's ALLOWED airmass band
@@ -294,6 +385,12 @@ def _find_window(coord: SkyCoord, evening: Time, morning: Time,
         # moon avoidance (config.moon_min_sep_deg); the slot loop re-checks
         # with _moon_ok, so an envelope with a moon gap in it stays safe
         obs_mask &= _moon_ok_grid(coord, times, location, config)
+        # the zenith cone: the window envelope is unchanged (the cone sits
+        # mid-window), but the best point becomes the cone's edge
+        obs_mask &= am >= _zenith_x(config)
+    if ut_window is not None:
+        tm = times.mjd
+        obs_mask &= (tm >= ut_window[0].mjd) & (tm <= ut_window[1].mjd)
     if not np.any(obs_mask):
         return None, None, None, None
 
@@ -364,10 +461,19 @@ def compute_observability(targets: List[Target], evening: Time,
     observable = []
     for t in targets:
         am_lo, am_hi = _airmass_bounds(t, config)
+        utw = _ut_window(t, evening, morning)
         transit, min_am, ws, we = _find_window(
             t.coord, evening, morning, config.location,
             max_airmass=am_hi, min_airmass=am_lo, config=config,
+            ut_window=utw,
         )
+        if transit is None and utw is not None:
+            logger.debug("Not observable in its UT window: %s", t.name)
+            if dropped is not None:
+                dropped.append((t, f"never inside airmass {am_lo:.1f}-"
+                                   f"{am_hi:.1f} during UT "
+                                   f"{utw[0].iso[11:16]}-{utw[1].iso[11:16]}"))
+            continue
         if transit is None:
             # No window at all (never reaches the airmass limit). Even an
             # HONORED must-see target cannot be scheduled here — it will land in
@@ -661,8 +767,11 @@ def reorder_for_airmass(entries: list, fixed_names: set, blocks: list,
     to another gap) while every visit stays inside its window, inside its
     airmass bounds at every minute, clear of the moon, no worse than the
     greedy plan's worst visit, never behind a lower-priority visit it was
-    ahead of, and every gap still fits. Cost: effective exposure lost to airmass,
-    sum(exposure x (1 - mean(X**-p))), p = config.airmass_time_exponent.
+    ahead of, and every gap still fits, and clear of the zenith cone. Cost:
+    effective exposure lost against dark sky at the zenith,
+    sum(exposure x (1 - mean(1 / F))), F the exposure factor of
+    orchestrator/sky.py (airmass and moonlight; config.exposure_sky_model),
+    or F = X**p, p = config.airmass_time_exponent, with the model off.
     Local search from the greedy order (best move first, swaps and moves),
     so it is deterministic and can only improve on the greedy order.
 
@@ -691,14 +800,21 @@ def reorder_for_airmass(entries: list, fixed_names: set, blocks: list,
     n = int(math.ceil(night)) + 2
     times = evening + np.arange(n) * u.min
     info = {}
+    sky_model = bool(getattr(config, 'exposure_sky_model', False))
     for e in flex:
         t = e.target
         X = _get_airmass_grid(t.coord, times, config.location)
         lo, hi = _airmass_bounds(t, config)
-        ok = (X >= lo) & (X <= hi) & _moon_ok_grid(t.coord, times,
-                                                   config.location, config)
+        ok = ((X >= lo) & (X <= hi) & (X >= _zenith_x(config))
+              & _moon_ok_grid(t.coord, times, config.location, config))
         with np.errstate(divide='ignore', invalid='ignore'):
-            gain = np.where(np.isfinite(X), X ** -p, 0.0)
+            if sky_model:
+                # S/N per minute against dark sky at the zenith: airmass AND
+                # moonlight, so a faint target gains by waiting for moonset
+                F = _exposure_factor_grid(t, times, config)
+                gain = np.where(np.isfinite(F) & (F > 0), 1.0 / F, 0.0)
+            else:
+                gain = np.where(np.isfinite(X), X ** -p, 0.0)
         info[id(e)] = {
             'dur': (e.end - e.start).to_value(u.min),
             'exp': e.n_exp * e.exp_sec / 60.0,
@@ -982,7 +1098,10 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
     # blocks the greedy fill must work around — previously they were floating
     # anchors and science was scheduled over them. Start/end standards sit in
     # twilight (before evening / after morning) and consume no dark time.
-    if standards_override is not None:
+    if not getattr(config, 'facility_standards', True):
+        # MAGNETS calibrates on its own queued white dwarfs (config note)
+        std_start, std_end, std_mid = None, None, []
+    elif standards_override is not None:
         std_start, std_end, std_mid = standards_override
         std_mid = list(std_mid or [])
     else:
@@ -1048,8 +1167,73 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         win = (t.window_end - t.window_start).to(u.minute).value
         return win - (exp + config.visit_overhead_minutes)
 
+    # 1-minute grid for the reserved visits' per-minute checks
+    n_grid = int(math.ceil((morning - evening).to_value(u.min))) + 2
+    grid = evening + np.arange(n_grid) * u.min
+    sky_model = bool(getattr(config, 'exposure_sky_model', False))
+
+    def _cheapest_slot(t, dur, win_start, win_end, preferred, warmup):
+        """Start (Time) of the free slot in [win_start, win_end] where ``t``
+        costs least, or None. Free: inside the window, clear of every
+        reserved block, and every minute inside the airmass band, clear of
+        the moon and the zenith cone, and inside the target's UT tag."""
+        X = _get_airmass_grid(t.coord, grid, config.location)
+        lo, hi = _airmass_bounds(t, config)
+        ok = ((X >= lo) & (X <= hi) & (X >= _zenith_x(config))
+              & _moon_ok_grid(t.coord, grid, config.location, config))
+        utw = _ut_window(t, evening, morning)
+        if utw is not None:
+            tm = grid.mjd
+            ok &= (tm >= utw[0].mjd - 1e-7) & (tm <= utw[1].mjd + 1e-7)
+        # A target with its own airmass band (a standard's leg, an
+        # extinction-star visit) is there FOR its airmass: lowest in the
+        # band, as before. Science goes where its exposure costs least.
+        own_band = any(isinstance(v, (int, float)) and math.isfinite(v)
+                       for v in (getattr(t, 'airmass_min', float('nan')),
+                                 getattr(t, 'airmass_max', float('nan'))))
+        if sky_model and not own_band:
+            F = _exposure_factor_grid(t, grid, config)
+        else:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                F = X ** float(getattr(config, 'airmass_time_exponent', 1.2))
+
+        def _m(x):
+            return (x - evening).to_value(u.min)
+        d = dur.to_value(u.min)
+        a, b = _m(win_start), _m(win_end) - d
+        if b < a - 1e-6:
+            return None
+        blocks = [(_m(bs), _m(be)) for (bs, be) in reserved_blocks]
+        cands = set(np.arange(math.ceil(a), math.floor(b) + 1, 1.0).tolist())
+        cands |= {a, b}
+        for bs, be in blocks:
+            cands |= {be, bs - d}
+        pref = _m(preferred)
+        best = None
+        for c in sorted(cands):
+            if c < a - 1e-6 or c > b + 1e-6:
+                continue
+            if any(c < be - 1e-3 and c + d > bs + 1e-3 for bs, be in blocks):
+                continue
+            i0, i1 = int(math.ceil(c - 1e-6)), int(math.floor(c + d + 1e-6))
+            if i0 < 0 or i1 >= n_grid or i1 < i0:
+                continue
+            if not ok[i0:i1 + 1].all():
+                continue
+            cost = float(np.mean(F[i0:i1 + 1]))
+            if not math.isfinite(cost):
+                continue
+            key = (c,) if warmup else (round(cost, 4), abs(c - pref))
+            if best is None or key < best[0]:
+                best = (key, c)
+        return None if best is None else evening + best[1] * u.min
+
+    # Warm-ups that open together go in the order their windows close: a
+    # calibration visit pinned to the first minutes ([UT] tag) before a
+    # science warm-up that could go later.
     mandatory_targets.sort(
-        key=lambda t: (0, t.window_start.mjd if t.window_start else float('inf'), 0.0)
+        key=lambda t: (0, t.window_start.mjd if t.window_start else float('inf'),
+                       t.window_end.mjd if t.window_end else float('inf'))
         if _is_warmup(t) else
         (1, _slack_min(t),
          t.transit_time.mjd if t.transit_time else float('inf')))
@@ -1101,15 +1285,30 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         def _free(s0):
             return (s0 >= win_start - eps and s0 + dur <= win_end + eps
                     and not any(s0 < be - eps and s0 + dur > bs + eps
-                                for (bs, be) in reserved_blocks))
+                                for (bs, be) in reserved_blocks)
+                    and _zenith_clear(t.coord, s0, s0 + dur, config))
         preferred = start
-        cands = [preferred, win_start, win_end - dur]
-        for (bs, be) in reserved_blocks:
-            cands += [be, bs - dur]
-        free = [c for c in cands if _free(c)]
-        placed = bool(free)
-        if placed:
-            start = min(free, key=lambda c: abs((c - preferred).to(u.s).value))
+        # Every minute of the window is a candidate, checked minute by minute
+        # (airmass band, moon, zenith cone, UT tag), and the visit goes where
+        # its exposure costs least: lowest airmass for a bright standard,
+        # after moonset for a faint target (config.exposure_sky_model), the
+        # preferred start breaking ties. Warm-ups take the earliest free slot.
+        placed = False
+        best_slot = _cheapest_slot(t, dur, win_start, win_end, preferred,
+                                   _is_warmup(t))
+        if best_slot is not None:
+            start, placed = best_slot, True
+        else:
+            # the per-minute checks refused every slot (a window edge a
+            # minute off the 500-point envelope): the old rule, nearest free
+            # candidate to the preferred start
+            cands = [preferred, win_start, win_end - dur]
+            for (bs, be) in reserved_blocks:
+                cands += [be, bs - dur]
+            free = [c for c in cands if _free(c)]
+            placed = bool(free)
+            if placed:
+                start = min(free, key=lambda c: abs((c - preferred).to(u.s).value))
 
         if not placed:
             logger.warning(
@@ -1226,6 +1425,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                 continue
             if not _moon_ok(t.coord, mid, config):
                 continue
+            if not _zenith_clear(t.coord, current, current + dur, config):
+                continue
 
             # Slew score penalty (tie-breaker; the slew TIME is charged in
             # ops_min above).
@@ -1335,7 +1536,9 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                         mid_ext = current + (extended_end - current) / 2
                         am_ext = _get_airmass(best.coord, mid_ext, config.location)
                         if (_am_ok(best, am_ext, config)
-                                and _moon_ok(best.coord, mid_ext, config)):
+                                and _moon_ok(best.coord, mid_ext, config)
+                                and _zenith_clear(best.coord, current,
+                                                  extended_end, config)):
                             dur = extended_end - current
 
             # Calculate exposure parameters
@@ -1410,7 +1613,9 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
             if added > 0 and not _overlaps_reserved(entry.start, new_end):
                 new_mid = entry.start + (new_end - entry.start) / 2
                 new_am = _get_airmass(t.coord, new_mid, config.location)
-                if _am_ok(t, new_am, config):
+                if (_am_ok(t, new_am, config)
+                        and _zenith_clear(t.coord, entry.start, new_end,
+                                          config)):
                     entry.end = new_end
                     entry.airmass = new_am
                     total_exp_min = (entry.end - entry.start).to(u.minute).value - config.visit_overhead_minutes

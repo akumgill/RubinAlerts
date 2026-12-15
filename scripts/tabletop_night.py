@@ -279,16 +279,77 @@ def build_items(night_dir: str, target_date: str, top: int, config,
 def standard_items(names: str, bins: str, exposure_minutes: float) -> list:
     """The WDFS airmass-ladder legs, built as scripts/enqueue_standards.py
     builds them (reserved, P1, LLAMAS, Gaia G), tagged STAGED_BY so a later
-    --replace can withdraw a ladder that is no longer wanted."""
+    --replace can withdraw a ladder that is no longer wanted. A name may
+    carry its own exposure in minutes, "WDFS0238-36:7" (Chris Stubbs's
+    LLAMAS exposure times for the Boyd stars differ by star and moon)."""
     sys.path.insert(0, os.path.join(_REPO, "scripts"))
     from enqueue_standards import (build_pseudo_targets, load_standards,
                                    parse_bins, select_names)
-    items = build_pseudo_targets(
-        select_names(load_standards(WDFS_CATALOGUE), names), parse_bins(bins),
-        exposure_minutes=exposure_minutes)
+    own = {}
+    plain = []
+    for raw in (names or "").split(","):
+        name, _, minutes = raw.strip().partition(":")
+        if not name:
+            continue
+        plain.append(name)
+        if minutes.strip():
+            own[name.upper()] = float(minutes)
+    stds = [dict(s) for s in select_names(load_standards(WDFS_CATALOGUE),
+                                          ",".join(plain))]
+    for s in stds:
+        if s["name"].upper() in own:
+            s["exposure_minutes"] = own[s["name"].upper()]
+    items = build_pseudo_targets(stds, parse_bins(bins),
+                                 exposure_minutes=exposure_minutes)
     for it in items:
         it["requested_by"] = STAGED_BY
     return items
+
+
+def extra_items(path: str) -> list:
+    """Reserved calibration visits from a CSV: name, ra, dec (degrees or
+    sexagesimal), mag, band, exposure_minutes, airmass_min, airmass_max,
+    notes, and optionally priority (default P1) and reserved (default yes).
+    For an extinction star visited several times: each visit is its own row
+    with its own airmass band (the queue keeps one entry per position and
+    band) and a "[UT hh:mm-hh:mm]" tag in its notes, which the planner
+    keeps the visit inside. Named NAME@amLO-HI like the WDFS legs, so the
+    site, the chart and the catalogue treat them as standards."""
+    import csv
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+
+    def _num(v):
+        return float(v) if v not in (None, "") else None
+
+    out = []
+    with open(path) as f:
+        for r in csv.DictReader(l for l in f if not l.lstrip().startswith("#")):
+            ra, dec = r["ra"].strip(), r["dec"].strip()
+            if ":" in ra:
+                c = SkyCoord(ra, dec, unit=(u.hourangle, u.deg))
+                ra_deg, dec_deg = c.ra.deg, c.dec.deg
+            else:
+                ra_deg, dec_deg = float(ra), float(dec)
+            lo, hi = _num(r.get("airmass_min")), _num(r.get("airmass_max"))
+            name = r["name"].strip()
+            if lo is not None and hi is not None and "@am" not in name:
+                name = f"{name}@am{lo:g}-{hi:g}"
+            it = {"name": name, "ra": round(ra_deg, 7), "dec": round(dec_deg, 7),
+                  "mag": _num(r.get("mag")), "band": (r.get("band") or "G").strip(),
+                  "priority": (r.get("priority") or "P1").strip(),
+                  "reserved": (r.get("reserved") or "yes").strip().lower()
+                  not in ("no", "false", "0"),
+                  "instrument": (r.get("instrument") or "LLAMAS").strip(),
+                  "exposure_minutes": float(r["exposure_minutes"]),
+                  "notes": (r.get("notes") or "").strip(),
+                  "requested_by": STAGED_BY}
+            if lo is not None:
+                it["airmass_min"] = lo
+            if hi is not None:
+                it["airmass_max"] = hi
+            out.append(it)
+    return out
 
 
 def _request(method: str, api: str, key: str, path: str, body=None):
@@ -371,6 +432,9 @@ def main(argv=None) -> int:
                     help="comma-separated Boyd standards to ladder (optional)")
     ap.add_argument("--bins", default="1.0-1.2,1.5-1.74")
     ap.add_argument("--std-exposure-minutes", type=float, default=10.0)
+    ap.add_argument("--extra", default="",
+                    help="CSV of extra reserved calibration visits (e.g. an "
+                         "extinction star); see extra_items")
     ap.add_argument("--min-ztf", type=int, default=0,
                     help="reserve a slot for this many ZTF-only objects (a hedge)")
     ap.add_argument("--no-warmups", action="store_true",
@@ -400,6 +464,8 @@ def main(argv=None) -> int:
     std_items = (standard_items(args.standards, args.bins,
                                 args.std_exposure_minutes)
                  if args.standards else [])
+    if args.extra:
+        std_items += extra_items(args.extra)
     out = stage(args.api, args.key, items, std_items, replace=args.replace)
     print(json.dumps({"enqueued": out["enqueued"],
                       "standards": out["standards"],

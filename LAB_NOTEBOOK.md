@@ -1030,6 +1030,22 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   ones dropped by the S/N cut (akfw, aidn, akgi, ameg, amap) came in as P4
   requests at 3x200-250 s, and ameg got a Plan B slot. Locally withdrawn;
   the sheet needs the new rows (sheet_rows_ranked.tsv regenerated).
+  Akum: "Anything on the spreadsheet that's marked as stubs, you can ignore
+  all the time." `import_sheet.py` now skips rows whose Requested By names
+  Stubbs (58884f8).
+- **Run sheet: S/N column in, "Shorten to" out (Akum, Dec 15).** Each visit
+  shows its estimated S/N per resolution element, dark sky:
+  `core.snr_etc.element_snr` for SNe (the staging ETC, moon stretch divided
+  out), `star_element_snr` for the calibration stars (Chris's S/N 30 table,
+  log-interpolated). Plan A: our SNe ~29-37, WDFS ~40, BB060432 ~27 at
+  3x30 s, 2025amlc ~13 (an SN Ia r-band estimate on a g 22.8 TDE: rough).
+  "Shorten to" was dropped: every visit is planned to its S/N and requests
+  run as asked, so cutting frames only loses S/N. The running-late rule now
+  skips the lowest-tier science target ahead instead. The site's plan table
+  still shows "Shorten to" (old typing rule); prod untouched.
+  Also: the packet printed the extinction star's g 17.43 as "Gaia G"; each
+  standard now keeps its own band (BB: SDSS g, WDFS: Gaia G), and the span
+  warning says how far the twilight leg widens it (1.05-1.78 in Plan A).
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

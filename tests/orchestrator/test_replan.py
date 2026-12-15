@@ -165,35 +165,37 @@ def test_replan_counts_a_taken_leg_toward_the_ladder(client):
     assert not any("WDFS0238-36" in w for w in re_["warnings"]), re_["warnings"]
 
 
-def test_run_sheet_shorten_column_only_on_bright_targets():
-    """Running late, the driver drops frames from bright targets, keeping
-    the frame time, down to the fewest that give twice the S/N calculator's
-    time (at least 3 min, at least one frame); faint targets show 'no',
-    standards '--', and the header gives the reserve, readouts included."""
-    from scripts.run_sheet import (shortest_exposure, build_rows, _header,
-                                   RULES)
-    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.9)
-    assert shortest_exposure("science", 21.2, 3, 200) == ("2 x 200 s", 4.5)
-    assert shortest_exposure("science", 22.6, 3, 250) == ("no", 0.0)
-    # twice the calculator needs all three frames: nothing to drop
-    assert shortest_exposure("science", 21.4, 3, 200)[0] == "no"
-    assert shortest_exposure("wdfs", 18.0, 3, 200) == ("--", 0.0)
-    assert shortest_exposure("science", None, 3, 200) == ("no", 0.0)
-
+def test_run_sheet_shows_snr_and_no_shorten_column():
+    """Dec 15: every visit is planned to its S/N (ours to 30 per resolution
+    element, requests as asked), so the run sheet no longer offers to cut
+    frames. It shows the estimated S/N per resolution element instead: an SN
+    from the staging ETC (dark sky, the moon's stretch divided out), a
+    calibration star from Chris's table, '--' for the bright standards."""
+    from core.snr_etc import element_snr, star_element_snr
+    from scripts.run_sheet import build_rows, _header, render_markdown, RULES
     plan = {"tz_offset": "UTC-3", "twilight_start": "01:12",
-            "twilight_end": "08:03", "n_scheduled": 2,
+            "twilight_end": "08:03", "n_scheduled": 3,
             "timeline": [
                 {"utc": "01:12-01:31", "target": "SN 2026ajya", "tier": "P0",
                  "mag": 17.6, "n_exp": 3, "exp_sec": 200},
                 {"utc": "01:31-01:52", "target": "AT 2026akwc", "tier": "P1",
-                 "mag": 22.6, "n_exp": 3, "exp_sec": 250}],
+                 "mag": 20.0, "n_exp": 3, "exp_sec": 600, "moon_factor": 1.2},
+                {"utc": "02:00-02:12", "target": "WDFS0238-36@am1.0-1.2",
+                 "mag": 18.2, "n_exp": 3, "exp_sec": 200}],
             "standards": [{"name": "LTT1020", "role": "mid", "utc": "04:42",
                            "vmag": 11.52}]}
     visits, _ = build_rows(plan)
-    assert [v["shorten"] for v in visits] == ["1 x 200 s", "no", "--"]
+    assert all("shorten" not in v for v in visits)
+    assert [v["snr"] for v in visits] == [
+        f"~{element_snr(17.6, 10.0):.0f}",
+        f"~{element_snr(20.0, 30.0 / 1.2):.0f}",
+        f"~{star_element_snr(18.2, 600):.0f}", "--"]
     head = " ".join(_header(plan, "2026-12-15", visits))
-    assert "Reserve if running late: about 9 min" in head
-    assert "Do not shorten" not in " ".join(RULES)
+    assert "per spectral resolution element" in head
+    assert "Reserve if running late" not in head
+    assert "never cut frames" in " ".join(RULES)
+    assert "Shorten to" not in render_markdown(plan, visits, [], "2026-12-15",
+                                               "http://x", [])
 
 
 def test_run_sheet_warm_up_comes_from_the_plan_flag_not_p0():
@@ -255,7 +257,7 @@ def test_a_persons_target_keeps_its_frames_and_is_never_shortened(client):
     visits, backups = build_rows(plan)
     row = {v["name"]: v for v in visits}["2026amin"]
     assert row["what"] == "science P1, for Conor"
-    assert row["observe"].startswith("3 x ") and row["shorten"] == "no"
+    assert row["observe"].startswith("3 x ") and "shorten" not in row
     assert row["note"] == "rising shadow transient"
     # scheduled or a backup, depending on room: either way it is theirs
     amlc = {r["name"]: r for r in visits + backups}["2025amlc"]

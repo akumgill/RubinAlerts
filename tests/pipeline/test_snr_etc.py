@@ -65,13 +65,10 @@ def test_split_exposure_for_cosmic_rays():
     assert snr_etc.split_exposure(0.0) == (0, snr_etc.DEFAULT_SUB_EXPOSURE_SEC)
 
 
-def test_shorten_exposure_is_the_run_sheets_rule():
-    """One rule, two surfaces: the site's "Shorten to" and the run sheet's
-    column come from the same function (frames dropped, frame time kept,
-    down to the fewest giving 2x the calculator and >=3 min; "no" when
-    nothing can be dropped or it saves under 2 min)."""
-    from scripts.run_sheet import shortest_exposure
-    assert shortest_exposure is snr_etc.shorten_exposure
+def test_shorten_exposure_rule():
+    """The site's "Shorten to" (the run sheet dropped it on Dec 15): frames
+    dropped, frame time kept, down to the fewest giving 2x the calculator and
+    >=3 min; "no" when nothing can be dropped or it saves under 2 min."""
     assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.9)
     # one frame can never be cut
     assert snr_etc.shorten_exposure("warm-up", 17.6, 1, 600) == ("no", 0.0)
@@ -96,3 +93,23 @@ def test_shorten_reserve_uses_the_planners_readout():
     assert LLAMAS_CONFIG.readout_seconds == snr_etc.SLOW_READOUT_SEC
     _, saved = snr_etc.shorten_exposure("warm-up", 17.6, 3, 200)
     assert saved == round(2 * (200 + LLAMAS_CONFIG.readout_seconds) / 60.0, 1)
+
+
+def test_snr_per_resolution_element():
+    """S/N per resolution element (Chris, Dec 15). The staging ETC inverts
+    itself, grows as sqrt(t), and sits near Chris's S/N 30 table at r 19-20
+    (530 s and 26 min); the calibration stars read his table directly."""
+    for r in (18.5, 19.0, 20.0, 21.0):
+        assert abs(snr_etc.element_snr(r, snr_etc.element_minutes(r)) - 30) < 1e-6
+    assert abs(snr_etc.element_snr(20.0, 4 * snr_etc.element_minutes(20.0))
+               - 60) < 1e-6
+    assert abs(snr_etc.element_minutes(19.0) - 530 / 60) / (530 / 60) < 0.15
+    assert abs(snr_etc.element_minutes(20.0) - 26.0) / 26.0 < 0.15
+    assert abs(snr_etc.star_element_snr(19.0, 530) - 30) < 1e-6
+    assert abs(snr_etc.star_element_snr(18.0, 4 * 195) - 60) < 1e-6
+    # between table rows: log-interpolated, so 17.5 needs sqrt(75 x 195) s
+    assert abs(snr_etc.star_element_snr(17.5, math.sqrt(75 * 195)) - 30) < 1e-6
+    for bad in (float("nan"), None):
+        assert math.isnan(snr_etc.element_snr(bad, 10))
+        assert math.isnan(snr_etc.star_element_snr(bad, 10))
+    assert math.isnan(snr_etc.element_snr(19.0, 0))

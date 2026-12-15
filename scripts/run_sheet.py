@@ -86,22 +86,35 @@ RULES = [
     "before the visit can finish. For a WDFS leg the latest start is only the "
     "edge of its airmass bin: a few minutes late moves the airmass by about "
     "0.02, so take it anyway.",
-    "Running late: drop frames from the bright targets still ahead, one at a "
-    "time (each saves its exposure plus a ~1 min readout), never below their "
-    "'Shorten to' count and never changing the frame time (the header gives "
-    "the reserve); never shorten one "
-    "marked 'no' or a WDFS leg. Still more than about 10 min late after that, "
-    "or a target lost: re-plan (command at the bottom).",
+    "Running late: never cut frames (each visit is planned to its S/N, and a "
+    "request runs as asked). Skip the lowest-tier science target still ahead "
+    "instead, never a WDFS or extinction-star leg. More than about 10 min "
+    "late, or a target lost: re-plan (command at the bottom).",
     "Never take science with the TCS light not green. CCD light red: stop "
     "and call support.",
 ]
 
 
-# "Shorten to": the rule lives in core.snr_etc so the site's plan table shows
-# the same column (see shorten_exposure there for the reasoning).
-from core.snr_etc import (SHORTEN_ETC_FACTOR, SHORTEN_MIN_MINUTES,  # noqa: E402,F401
-                          SHORTEN_MIN_SAVING)
-from core.snr_etc import shorten_exposure as shortest_exposure  # noqa: E402
+from core.snr_etc import (TARGET_SNR_ELEMENT, element_snr,  # noqa: E402
+                          star_element_snr)
+
+
+def snr_text(kind, mag, n_exp, exp_sec, moon_factor=1.0) -> str:
+    """Estimated S/N per spectral resolution element for a visit, in dark
+    sky: an SN from the staging ETC at its planned time divided by the moon's
+    stretch (the stretch only keeps the dark-sky S/N), a calibration star
+    from Chris's S/N 30 table. '--' when the magnitude is unknown."""
+    if not (n_exp and exp_sec):
+        return "--"
+    sec = float(n_exp) * float(exp_sec)
+    snr = (star_element_snr(mag, sec) if kind == "wdfs"
+           else element_snr(mag, sec / 60.0 / max(1.0, moon_factor or 1.0)))
+    return "--" if snr != snr else f"~{snr:.0f}"
+
+
+SNR_NOTE = ("S/N: estimated per spectral resolution element, dark sky "
+            f"(our SNe are staged to {TARGET_SNR_ELEMENT:g}; requests run as "
+            "asked). Chris's ETC, Dec 15.")
 
 
 # --- plan access ------------------------------------------------------------
@@ -214,11 +227,12 @@ def resolve_done(tokens: list, full_plan: dict) -> tuple:
 
 # --- the sheet ----------------------------------------------------------------
 
-def acquisition_note(kind: str, mag) -> str:
+def acquisition_note(kind: str, mag, band: str = "G") -> str:
     if kind == "bright":
         return "bright: one FAST look; check peak < 65k ADU"
     if kind == "wdfs":
-        return "G 18: shows in one FAST look"
+        return (f"{band} {mag:.0f}: shows in one FAST look"
+                if isinstance(mag, (int, float)) else "shows in one FAST look")
     if mag is None:
         return "check against the finder"
     if mag <= 19.5:
@@ -253,6 +267,21 @@ def add_pre_dark(plan: dict, path) -> dict:
         r["pre_dark"] = True
     plan = dict(plan)
     plan["timeline"] = list(rows) + list(plan.get("timeline") or [])
+    # the planner's "airmass span is only ..." warning for a star knows only
+    # its own legs: say how far the twilight visit widens it
+    warnings = []
+    for w in plan.get("warnings") or []:
+        m = re.search(r"airmass span is only [\d.]+ \(([\d.]+)-([\d.]+)\)", w)
+        legs = [r for r in rows if m and r.get("airmass")
+                and w.startswith(str(r["target"]).split("@")[0] + ":")]
+        if legs:
+            am = [float(r["airmass"]) for r in legs]
+            lo, hi = min([float(m.group(1))] + am), max([float(m.group(2))] + am)
+            w += (f" The twilight visit (airmass {max(am):.2f}) widens it to "
+                  f"{lo:.2f}-{hi:.2f}.")
+        warnings.append(w)
+    if "warnings" in plan:
+        plan["warnings"] = warnings
     return plan
 
 
@@ -277,8 +306,7 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             from orchestrator.obsfiles import split_subexposures
             n_exp, exp_sec = split_subexposures(e.get("exp_min"))
         mag = e.get("mag")
-        # a target a person asked for (the plan names who): their exposure is
-        # never shortened, and the row says whose it is
+        # a target a person asked for: the row says whose it is
         asked = "requested_by" in e
         what = {"wdfs": (f"{'flux standard' if _is_wdfs(name) else 'extinction star'}"
                          f", airmass {_bin_text(name)}") if b else "",
@@ -287,17 +315,15 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
         if asked and kind == "science":
             what += f", for {e['requested_by'] or 'a submitter'}"
         band = e.get("band") or ("G" if kind == "wdfs" else "r")
-        short = (("no", 0.0) if asked
-                 else shortest_exposure(kind, mag, n_exp, exp_sec))
         visits.append({
             "start": start, "end": end, "chile": _shift(start, tz),
             "latest": e.get("latest_start") or "--",
             "gui": catalog_name(name), "name": name, "what": what,
             "mag": "--" if mag is None else f"{band} {mag:g}",
             "observe": f"{int(n_exp)} x {int(exp_sec)} s",
-            "shorten": short[0],
-            "_saved": short[1],
-            "acq": acquisition_note(kind, mag),
+            "snr": snr_text(kind, mag, n_exp, exp_sec,
+                            e.get("moon_factor") or 1.0),
+            "acq": acquisition_note(kind, mag, band),
             "note": "; ".join(x for x in (
                 (f"exposure x{e['moon_factor']:.2f} for the moon"
                  if (e.get("moon_factor") or 1.0) > 1.02 else ""),
@@ -322,7 +348,7 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
             "what": {"start": "bright std, pointing check",
                      "mid": "bright std", "end": "bright std"}[role],
             "mag": "--" if s.get("vmag") is None else f"V {s['vmag']:g}",
-            "observe": "1 x 60 s", "shorten": "--", "_saved": 0.0,
+            "observe": "1 x 60 s", "snr": "--",
             "acq": acquisition_note("bright", None)
                    + ("; centre once here" if role == "start" else ""),
             "note": "", "_key": key,
@@ -343,6 +369,8 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
                     else f"{o.get('band') or 'r'} {o['mag']:g}"),
             "observe": (f"{o['n_exp']} x {o['exp_sec']} s"
                         if o.get("n_exp") else "--"),
+            "snr": snr_text("science", o.get("mag"), o.get("n_exp"),
+                            o.get("exp_sec")),
             "window": o.get("window") or "--",
             "latest": o.get("latest_start") or "--",
             "note": notes.get(o["target"]) or o.get("request_note", ""),
@@ -364,12 +392,7 @@ def _header(plan: dict, date: str, visits: list = ()) -> list:
         f"{plan.get('twilight_end_local')} Chile, {tz}; Eastern = Chile - 2 h). "
         f"{plan.get('n_scheduled', 0)} visits, "
         f"{plan.get('scheduled_science_hours', 0)} h.")
-    reserve = sum(r.get("_saved", 0.0) for r in visits)
-    if reserve >= 1:
-        lines.append(
-            f"Reserve if running late: about {reserve:.0f} min, by dropping "
-            f"frames from the bright targets down to their 'Shorten to' count "
-            f"(rule 4).")
+    lines.append(SNR_NOTE)
     for w in plan.get("warnings") or []:
         lines.append(f"WARNING: {w}")
     for u in plan.get("done_unmatched") or []:
@@ -391,21 +414,21 @@ def render_markdown(plan, visits, backups, date, api, extra_notes,
     if extra_notes:
         L.append("")
     L += ["| # | UT | Chile | Latest start | GUI name | What | Mag | Observe "
-          "(Single, SLOW) | Shorten to | Acquisition | Note |",
+          "(Single, SLOW) | S/N | Acquisition | Note |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
     for i, r in enumerate(visits, 1):
         ut = r["start"] + (f"-{r['end']}" if r["end"] else "")
         L.append(f"| {i} | {ut} | {r['chile']} | {r['latest']} | "
                  f"**{r['gui']}** | {r['what']} | {r['mag']} | {r['observe']} "
-                 f"| {r['shorten']} | {r['acq']} | {r['note']} |")
+                 f"| {r['snr']} | {r['acq']} | {r['note']} |")
     if backups:
         L += ["", "**Backups** (in the planner's order; take one only if it is "
               "inside its window with time to finish):", "",
-              "| GUI name | Tier | Mag | Observe | Window (UT) | Latest start | Note |",
-              "|---|---|---|---|---|---|---|"]
+              "| GUI name | Tier | Mag | Observe | S/N | Window (UT) | Latest start | Note |",
+              "|---|---|---|---|---|---|---|---|"]
         for b in backups:
             L.append(f"| {b['gui']} | {b['tier']} | {b['mag']} | {b['observe']} "
-                     f"| {b['window']} | {b['latest']} | {b['note']} |")
+                     f"| {b['snr']} | {b['window']} | {b['latest']} | {b['note']} |")
     L += ["", "**Rules**", ""] + [f"{i}. {r}" for i, r in enumerate(RULES, 1)]
     L += ["", "**Re-plan**", "", "```", replan_command(api, date), "```", ""]
     if chart:
@@ -428,14 +451,14 @@ def render_tex(plan, visits, backups, date, api, extra_notes,
         L.append(esc(x).replace("WARNING:", r"\textbf{WARNING:}") + r"\\")
     for n in extra_notes:
         L.append(r"-- " + esc(n) + r"\\")
-    L += [r"\begin{longtable}{r l l l >{\bfseries}l >{\raggedright\arraybackslash}p{3.3cm} l l l >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{3.6cm}}",
-          r"\# & UT & Chile & Latest & GUI name & What & Mag & Observe & "
-          r"Shorten to & Acquisition & Note\\\hline\endhead"]
+    L += [r"\begin{longtable}{r l l l >{\bfseries}l >{\raggedright\arraybackslash}p{3.3cm} l l l >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{3.4cm}}",
+          r"\# & UT & Chile & Latest & GUI name & What & Mag & Observe & S/N & "
+          r"Acquisition & Note\\\hline\endhead"]
     for i, r in enumerate(visits, 1):
         ut = r["start"] + (f"--{r['end']}" if r["end"] else "")
         L.append(" & ".join([str(i), esc(ut), esc(r["chile"]), esc(r["latest"]),
                              esc(r["gui"]), esc(r["what"]), esc(r["mag"]),
-                             esc(r["observe"]), esc(r["shorten"]),
+                             esc(r["observe"]), esc(r["snr"]),
                              esc(r["acq"]), esc(r["note"])])
                  + r"\\")
     L.append(r"\end{longtable}")
@@ -443,11 +466,11 @@ def render_tex(plan, visits, backups, date, api, extra_notes,
         L += [r"\par\noindent\begin{minipage}{\linewidth}",
               r"\textbf{Backups} (planner's order; only inside the window with "
               r"time to finish)\\[2pt]",
-              r"\begin{tabular}{>{\bfseries}l l l l l l p{7cm}}",
-              r"GUI name & Tier & Mag & Observe & Window (UT) & Latest & Note\\\hline"]
+              r"\begin{tabular}{>{\bfseries}l l l l l l l p{6.4cm}}",
+              r"GUI name & Tier & Mag & Observe & S/N & Window (UT) & Latest & Note\\\hline"]
         for b in backups:
             L.append(" & ".join(esc(b[k]) for k in
-                                ("gui", "tier", "mag", "observe", "window",
+                                ("gui", "tier", "mag", "observe", "snr", "window",
                                  "latest", "note")) + r"\\")
         L.append(r"\end{tabular}\end{minipage}\par\medskip")
     L.append(r"\textbf{Rules}\begin{enumerate}\setlength{\itemsep}{0pt}")

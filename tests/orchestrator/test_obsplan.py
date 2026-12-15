@@ -373,6 +373,13 @@ def test_request_package_lists_the_planners_bright_standards_in_order():
                      "HILT600"]
     wd = plan_to_night(plan)["targets"][1]
     assert wd["band"] == "G"
+    # the Cooke extinction star's magnitude is SDSS g, not Gaia G (the Dec 15
+    # packet printed "Gaia G = 17.43" for it)
+    bb = dict(plan, timeline=[{"target": "BB060432-365105@am1.7-1.89",
+                               "ra": 91.1, "dec": -36.9, "exp_min": 1.5,
+                               "utc": "00:35-00:46", "mag": 17.4, "band": "g"}],
+              standards=[])
+    assert plan_to_night(bb)["targets"][0]["band"] == "g"
 
     rows = [{"name": e["target"], "start": e["utc"].split("-")[0]}
             for e in plan["timeline"]]

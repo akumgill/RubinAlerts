@@ -84,6 +84,56 @@ def snr_exposure_minutes(r_mag, target_snr=DEFAULT_TARGET_SNR,
     return t, extrapolated
 
 
+# S/N PER SPECTRAL RESOLUTION ELEMENT (Chris, Dec 15: "Normally we talk about
+# SNR per spectral resolution element"; ">30 on the bright ones"). LLAMAS
+# green is R ~2000 on ~1 A pixels (470-690 nm over 2048), so one element is
+# ~2.6 pixels and S/N per element = sqrt(2.6) x S/N per pixel. The chart is
+# scaled to Chris's llamas-etc run of Dec 15 (SN Ia template, AB 22.4, 1200 s,
+# airmass 1.2, 0.8" seeing, dark: S/N ~5 per pixel; the chart says 26.2 min),
+# and then agrees with his S/N 30 table to ~10% at r 19-20.
+PIXELS_PER_RES_ELEMENT = 2.6
+ETC_SCALE = 20.0 / 26.2
+TARGET_SNR_ELEMENT = 30.0
+# Chris's ETC.txt (Dec 15): seconds to S/N 30 per resolution element at AB
+# mag 15-22 (V or g), dark. Used for the calibration stars (not SN-shaped).
+_STAR_T30 = [(15, 12.0), (16, 30.0), (17, 75.0), (18, 195.0), (19, 530.0),
+             (20, 1560.0), (21, 5760.0), (22, 25560.0)]
+
+
+def element_minutes(r_mag, snr_element=TARGET_SNR_ELEMENT):
+    """Dark-sky minutes for an SN Ia at r_mag to reach ``snr_element`` per
+    resolution element (no floor, no cap); inf when the chart cannot say."""
+    t, _ = snr_exposure_minutes(float(r_mag), target_snr=float(snr_element),
+                                n_bin=PIXELS_PER_RES_ELEMENT, max_minutes=1e6)
+    return ETC_SCALE * t if math.isfinite(t) else float("inf")
+
+
+def element_snr(r_mag, minutes):
+    """S/N per resolution element an SN Ia at r_mag reaches in ``minutes`` of
+    dark-sky exposure (S/N grows as sqrt(t)); nan when unknown."""
+    if not (isinstance(r_mag, (int, float)) and math.isfinite(r_mag)
+            and minutes and minutes > 0):
+        return float("nan")
+    t30 = element_minutes(r_mag, 30.0)
+    if not (math.isfinite(t30) and t30 > 0):
+        return float("nan")
+    return 30.0 * math.sqrt(minutes / t30)
+
+
+def star_element_snr(mag, seconds):
+    """S/N per resolution element for a calibration star of AB mag ``mag``
+    in ``seconds``, from Chris's S/N 30 table (log-interpolated)."""
+    if not (isinstance(mag, (int, float)) and math.isfinite(mag)
+            and seconds and seconds > 0):
+        return float("nan")
+    ms, ts = [m for m, _ in _STAR_T30], [math.log10(t) for _, t in _STAR_T30]
+    m = min(max(float(mag), ms[0]), ms[-1])
+    i = max(1, min(len(ms) - 1, bisect.bisect_left(ms, m)))
+    f = (m - ms[i - 1]) / (ms[i] - ms[i - 1])
+    t30 = 10 ** (ts[i - 1] * (1 - f) + ts[i] * f)
+    return 30.0 * math.sqrt(seconds / t30)
+
+
 def split_exposure(net_minutes, sub_exposure_sec=DEFAULT_SUB_EXPOSURE_SEC):
     """Break a net exposure into equal sub-exposures for cosmic-ray rejection.
 

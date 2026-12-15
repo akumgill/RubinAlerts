@@ -62,15 +62,7 @@ def fade(peak_mag: float, delta_t: float, config) -> float:
     return predicted_mag_at_observation(peak_mag, delta_t, config)
 
 
-# S/N per spectral resolution element (Chris, Dec 15: "Normally we talk about
-# SNR per spectral resolution element"; ">30 on the bright ones"). LLAMAS green
-# is R 2200 at 585 nm on ~1 A pixels (480-690 nm over 2048), so one element is
-# ~2.6 pixels and S/N per element = sqrt(2.6) x S/N per pixel.
-PIXELS_PER_RES_ELEMENT = 2.6
-# Our digitized chart (core.snr_etc) scaled to Chris's llamas-etc run of Dec 15:
-# SN Ia template at AB 22.4, 1200 s, airmass 1.2, 0.8" seeing, optimal
-# aperture, dark sky -> S/N ~5 per pixel; the chart says 26.2 min for that.
-ETC_SCALE = 20.0 / 26.2
+from core.snr_etc import PIXELS_PER_RES_ELEMENT, ETC_SCALE  # noqa: E402
 
 
 def llamas_exposure_minutes(r_mag: float, snr_element: float = None) -> float:
@@ -86,12 +78,9 @@ def llamas_exposure_minutes(r_mag: float, snr_element: float = None) -> float:
     if not (isinstance(r_mag, (int, float)) and math.isfinite(r_mag)):
         return MIN_EXPOSURE_MINUTES
     if snr_element:
-        t, _ = snr_exposure_minutes(float(r_mag), target_snr=float(snr_element),
-                                    n_bin=PIXELS_PER_RES_ELEMENT,
-                                    max_minutes=1e6)
-        if not math.isfinite(t):
-            return float("inf")
-        return float(max(MIN_EXPOSURE_MINUTES, ETC_SCALE * t))
+        from core.snr_etc import element_minutes
+        t = element_minutes(float(r_mag), snr_element)
+        return float(max(MIN_EXPOSURE_MINUTES, t)) if math.isfinite(t) else t
     t, _ = snr_exposure_minutes(float(r_mag))
     if not math.isfinite(t):
         return MIN_EXPOSURE_MINUTES

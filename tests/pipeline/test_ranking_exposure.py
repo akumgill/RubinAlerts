@@ -190,3 +190,11 @@ def test_run_sheet_puts_a_twilight_visit_before_the_night(tmp_path):
     assert visits[0]["chile"] == "21:35" and "1.7-1.89" in visits[0]["what"]
     assert rs.add_pre_dark(dict(plan, replanned_from="03:00"), str(pre)) \
         ["timeline"] == plan["timeline"]
+    # the extinction star's acquisition line shows its own band (SDSS g)
+    assert visits[0]["acq"].startswith("g 17:")
+    # the planner's span warning learns about the twilight leg
+    warned = dict(plan, warnings=[
+        "BB060432-365105: 5 legs scheduled but the airmass span is only 0.46 "
+        "(1.05-1.51) - too short a lever arm to fit extinction.", "other"])
+    w = rs.add_pre_dark(warned, str(pre))["warnings"]
+    assert w[0].endswith("widens it to 1.05-1.78.") and w[1] == "other"

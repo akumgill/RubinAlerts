@@ -115,10 +115,11 @@ def plan_to_night(plan: dict, queue: dict = None) -> dict:
             # (3 x 1200 s), which the 900 s re-split would lose
             n_exp, exp_sec = int(e["n_exp"]), float(e["exp_sec"])
         name = e.get("target", "")
-        band = (queue.get(name) or {}).get("band")
+        band = (queue.get(name) or {}).get("band") or e.get("band")
         if band is None and "@am" in name:
-            # an airmass-binned leg comes from enqueue_standards, whose
-            # catalogue magnitudes are Gaia G; offline there is no queue to ask
+            # an airmass-binned leg from enqueue_standards (Boyd: Gaia G) with
+            # no band in the plan; the Cooke extinction star's is SDSS g, which
+            # the plan carries, so it is not relabelled Gaia G here
             band = "G"
         targets.append({
             "name": name,
@@ -225,8 +226,10 @@ def _write_finders(rows: list, finders_dir: str, skip: bool = False):
         ok = make_finder(name, float(r["ra"]), float(r["dec"]),
                          os.path.join(finders_dir, f"{name}.png"),
                          mag=r.get("mag"), note=note,
-                         # standards carry Gaia G, not a predicted r
-                         band="G" if _is_standard(r["name"]) else "r")
+                         # a standard's catalogue band (Gaia G for Boyd, g
+                         # for the Cooke star), not a predicted r
+                         band=((r.get("band") or "G") if _is_standard(r["name"])
+                               else "r"))
         (made if ok else missing).append(name)
     logger.info("finder charts: %d made, %d missing", len(made), len(missing))
     return made, missing

@@ -1109,6 +1109,20 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   nights/dec15_plan{1,2}_stage/sheet_rows_plan{1,2}.tsv (same 22 SNe).
   Trap: swapping the local server's DB file under the running server mixed
   two states (it holds its own view); stop it, copy, start.
+- **Plan 1 is on prod (Akum's restage, Dec 15 afternoon).** Timeline
+  identical to the local replay. Prod's backup list has no adpo/eqf and no
+  anie warning: on prod the group sheet import only ever brought in
+  2025amlc; Conor's and Yize's rows were imported on the local copy only.
+  Plan 2 on prod needs adpo imported first (pin_plan2.py stops if it is
+  not queued). A plan 3 (all three requests) was tried and dropped (Akum).
+- **Diagnostics for the night: scripts/tonight_diagnostics.py** (standalone,
+  not the site). From a saved plan + candidates.csv: SkyMap (every visit at
+  its RA/Dec, coloured by start UT, the night's order as a path, backups,
+  the moon until it sets) and ZMag (our SNe: catalogue z vs r tonight, a
+  "no z" strip, the ranked pool in grey, an SN Ia peak line). Plan 1: 3 of
+  7 of ours have a catalogue z (alag TNS 0.070, aklf 0.075, akwg 0.118 NED
+  host); amom, amnp, amjw, akll have none (SALT z exists but akll and amjw
+  are railed). Written to nights/dec15_plan{1,2}_stage/diagnostics/.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

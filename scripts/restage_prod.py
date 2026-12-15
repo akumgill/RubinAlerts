@@ -27,6 +27,8 @@ SETTINGS live in <stage-dir>/stage.yaml, so the command stays short:
   standards: WDFS0238-36,WDFS0956-38
   exclude: ""                               # optional, names vetted out
   compare_to: nights/dec15_package_cuts/Stubbs_Magellan_1215_2026/RunSheet_20261215.md
+  frames:                                   # optional: ours set by hand,
+    AT 2026akll: 3x500                      # a split the planner makes
 
 Notes for the run sheet come from <stage-dir>/notes.yaml when it exists; the
 run sheet is written to <stage-dir>/prod_check/. Flags override stage.yaml.
@@ -148,6 +150,8 @@ def commands(s: dict, api: str, py: str = sys.executable) -> list:
             stage += ["--" + flag.replace("_", "-"), str(s[flag])]
     if s.get("reserve_p1"):
         stage.append("--reserve-p1")
+    for name, frames in (s.get("frames") or {}).items():
+        stage += ["--frames", f"{name}={frames}"]
     out = [("queue", stage, False)]
     if not s.get("no_upload"):
         out.append(("selection page", [py, os.path.join(_HERE, "upload_selection_night.py"),

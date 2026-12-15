@@ -1141,6 +1141,25 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   02:18-02:38, BB #6 at its latest start 02:38. Old files in
   nights/dec15_plan1_stage/packet_before_akll7x200/. The queue still says
   akll 3 x 290 s (the planner's split); the sheet and catalog say 7 x 200.
+- **akll is 3 x 500 s, in the queue too (supersedes 7 x 200).** Akum asked
+  for the queue to match the sheet. For our targets the queue holds only a
+  total and the planner always splits it into 3 frames, so 7 x 200 cannot be
+  queued; 3 x 500 can (25 min) and is better anyway: S/N ~30 vs ~26 (4 fewer
+  reads; 200 s frames are ~40% read noise in the ETC model), ends 02:16 so
+  WDFS and BB #6 do not move. New `--frames NAME=NxT` in tabletop_night.py
+  (refused unless split_visit gives back exactly N x T) and `frames:` in
+  stage.yaml for restage_prod.py; both plan stage files carry akll 3x500.
+  Tried and rejected: also queueing aklf, akwg (3 x 500 on the sheet from
+  22/21.5 min) and amom (6 x 200 on the sheet, which the queue cannot hold;
+  3 x 500 is the nearest): even aklf+akwg's +3 min each re-plans the night,
+  amom/amnp move after moonset and 2025amlc (no UT tag in plan 1, it only
+  had the gap) drops to backup. So only akll changes. Replayed on the plan 1
+  queue: sheet differs from the packet in akll's row and WDFS back at 02:17;
+  plan 2 (restage + pin) likewise only akll. Both packets rebuilt (old in
+  nights/dec15_plan{1,2}_stage/packet_*); RunSheet_plan{1,2}_local.md and
+  plan{1,2}_preview.json updated. Extinction star 3 x 30 s reads S/N ~18
+  per element; Chris sized 90 s as one exposure (~27); 1 x 200 s would read
+  ~40 in less wall time (one read) but no CR triplet. Asked Akum, not changed.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

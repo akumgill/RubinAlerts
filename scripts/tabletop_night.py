@@ -287,12 +287,38 @@ def reachable(df, shift: float, config, snr_element: float,
     return keep
 
 
+def parse_frames(specs, config) -> dict:
+    """{name: (n, t)} from 'NAME=NxT' strings, e.g. 'AT 2026akll=3x500'.
+    The queue holds only a total for our targets and the planner splits it
+    (config.split_visit), so n x t must split back into exactly n frames of
+    t s, and t must be a frame time we have darks for."""
+    import re
+    darks = (30, 200, 500, 1200)    # run_sheet.FRAME_TIMES
+    out = {}
+    for spec in specs or []:
+        name, _, frames = str(spec).rpartition("=")
+        m = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+)\s*", frames)
+        if not (name.strip() and m):
+            raise ValueError(f"--frames wants NAME=NxT, got {spec!r}")
+        n, t = int(m.group(1)), int(m.group(2))
+        if t not in darks:
+            raise ValueError(f"--frames {spec!r}: no darks at {t} s")
+        got = config.split_visit(n * t)
+        if tuple(got) != (n, t):
+            raise ValueError(
+                f"--frames {spec!r}: the planner splits {n * t / 60:g} min "
+                f"as {got[0]} x {got[1]} s, so the queue cannot hold {n} x {t}")
+        out[name.strip()] = (n, t)
+    return out
+
+
 def build_items(night_dir: str, target_date: str, top: int, config,
                 min_ztf: int = 0, warmups: bool = True,
                 exclude=(), max_warmups=DEFAULT_MAX_WARMUPS,
                 phase_mix: int = 0, snr_element: float = None,
                 max_exposure: float = None, snr_faint: float = None,
-                faint_mag: float = FAINT_MAG, reserve_p1: bool = False) -> list:
+                faint_mag: float = FAINT_MAG, reserve_p1: bool = False,
+                frames: dict = None) -> list:
     import pandas as pd
     df = pd.read_csv(os.path.join(night_dir, "candidates.csv"),
                      dtype={"diaObjectId": str, "object_id": str})
@@ -376,6 +402,12 @@ def build_items(night_dir: str, target_date: str, top: int, config,
                 + (f" for S/N {snr_t:g} per resolution element"
                    if snr_t else "")
                 if math.isfinite(dt_then) else "phase unknown")
+        # frames set by hand (Dec 15: akll 3 x 500 s, 31 deg from the moon),
+        # so the queue holds what the run sheet will show
+        if str(name) in (frames or {}):
+            n_set, t_set = frames[str(name)]
+            exp_then = n_set * t_set / 60.0
+            note += f"; {n_set} x {t_set} s set by hand"
         # A warm-up or a ZTF hedge holds a reserved slot at P1 (P0 is kept for
         # interrupts). Unreserved, the greedy pass let 3 of 4 ZTF floor picks
         # fall below the line (Dec 13): their late-RA windows were already
@@ -408,6 +440,9 @@ def build_items(night_dir: str, target_date: str, top: int, config,
         })
     if skipped:
         logger.warning("%d candidate(s) had no peak_mag and were skipped", skipped)
+    lost = set(frames or {}) - {it["name"] for it in items}
+    if lost:
+        logger.warning("frames set for %s, not staged", ", ".join(sorted(lost)))
     return items
 
 
@@ -599,6 +634,11 @@ def main(argv=None) -> int:
     ap.add_argument("--exclude", default="",
                     help="comma-separated names to leave out (vetted out by "
                          "eye); the next-ranked rows fill the --top count")
+    ap.add_argument("--frames", action="append", default=[],
+                    metavar="NAME=NxT",
+                    help="stage one of ours as N frames of T s, e.g. "
+                         "'AT 2026akll=3x500' (repeat for more); N x T must "
+                         "be a split the planner makes (3 frames to 45 min)")
     ap.add_argument("--replace", action="store_true",
                     help="after staging, withdraw the targets an earlier run "
                          "of this script staged that this run did not (your "
@@ -609,6 +649,10 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     from orchestrator.config import LLAMAS_CONFIG
+    try:
+        frames = parse_frames(args.frames, LLAMAS_CONFIG)
+    except ValueError as exc:
+        ap.error(str(exc))
     items = build_items(args.night_dir, args.date, args.top, LLAMAS_CONFIG,
                         min_ztf=args.min_ztf, warmups=not args.no_warmups,
                         exclude=[n for n in args.exclude.split(",") if n.strip()],
@@ -617,7 +661,7 @@ def main(argv=None) -> int:
                         snr_element=args.snr_element,
                         max_exposure=args.max_exposure,
                         snr_faint=args.snr_faint, faint_mag=args.faint_mag,
-                        reserve_p1=args.reserve_p1)
+                        reserve_p1=args.reserve_p1, frames=frames)
     # Built before anything is posted, so a bad standard name stops the run
     # with the queue untouched.
     std_items = (standard_items(args.standards, args.bins,

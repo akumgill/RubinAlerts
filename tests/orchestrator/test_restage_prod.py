@@ -84,6 +84,11 @@ def test_commands_from_stage_settings_carry_no_key():
     queue = rp.commands(s, "https://site")[0][1]
     assert queue[queue.index("--snr-faint") + 1] == "10"
     assert "--reserve-p1" in queue
+    assert "--frames" not in queue
+    s["frames"] = {"AT 2026akll": "3x500", "AT 2026aklf": "3x500"}
+    queue = rp.commands(s, "https://site")[0][1]
+    assert [queue[i + 1] for i, a in enumerate(queue) if a == "--frames"] == [
+        "AT 2026akll=3x500", "AT 2026aklf=3x500"]
 
 
 def test_compare_reports_identical_and_differences():

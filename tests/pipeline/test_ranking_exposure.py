@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from core.magellan_planning import (estimate_exposure_time,
                                     llamas_exposure_minutes,
@@ -248,3 +249,21 @@ def test_tabletop_faint_snr_and_reserved_p1s(tmp_path):
         assert both[n]["exposure_minutes"] < plain[n]["exposure_minutes"]
     for n in set(both) - set(faint):
         assert both[n]["exposure_minutes"] == plain[n]["exposure_minutes"]
+
+    # Dec 15, later: akll 3 x 500 s by hand. The queue holds only a total for
+    # ours and the planner splits it in 3, so 25 min is staged, and a split
+    # the planner would not make back (7 x 200 s) is refused.
+    assert tt.parse_frames(["AT 2026t01=3x500", "AT 2026t03 = 3 x 200"],
+                           LLAMAS_CONFIG) == {"AT 2026t01": (3, 500),
+                                              "AT 2026t03": (3, 200)}
+    for bad in ("AT 2026t01=7x200", "AT 2026t01=3x290", "AT 2026t01",
+                "AT 2026t01=4x1200"):
+        with pytest.raises(ValueError):
+            tt.parse_frames([bad], LLAMAS_CONFIG)
+    set_ = stage(snr_faint=10, reserve_p1=True,
+                 frames={"AT 2026t01": (3, 500), "AT 2026zz": (3, 500)})
+    assert set_["AT 2026t01"]["exposure_minutes"] == 25.0
+    assert "3 x 500 s set by hand" in set_["AT 2026t01"]["notes"]
+    assert LLAMAS_CONFIG.split_visit(25.0 * 60) == (3, 500)
+    for n in set(both) - {"AT 2026t01"}:
+        assert set_[n]["exposure_minutes"] == both[n]["exposure_minutes"]

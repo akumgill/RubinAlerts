@@ -2,13 +2,14 @@
 """The driver's run sheet for a self-observed LLAMAS night, and the mid-night
 re-plan.
 
-We drive LLAMAS ourselves (no support astronomer), so the plan has to be
-something a tired person can act on at 2 am: every visit in order, the name
-exactly as the GUI's Catalog tab shows it, what to set in the Observe tab, how
-hard the acquisition is, and the LATEST start time after which the target sets
-below its airmass limit before the visit can finish. A fixed timeline goes
-stale with the first slow acquisition, so the same script re-plans the rest of
-the night from a given UT, leaving out what is already done.
+We drive LLAMAS ourselves (the support astronomer leaves at 01:00 CLST), so
+the plan has to be something a tired person can act on at 2 am: every visit in
+order, the name exactly as the GUI's Catalog tab shows it, what to set in the
+Observe tab, how hard the acquisition is, and the LATEST start time after
+which the target sets below its airmass limit before the visit can finish. A
+fixed timeline goes stale with the first slow acquisition, so the same script
+re-plans the rest of the night from a given UT, leaving out what is already
+done.
 
 Full night (before the night, or to print):
 

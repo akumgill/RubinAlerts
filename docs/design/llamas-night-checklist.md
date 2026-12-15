@@ -1,10 +1,15 @@
-# LLAMAS night checklist (remote, no support astronomer)
+# LLAMAS night checklist (remote)
 
 Written for run 2S11J45F, Baade/LLAMAS, night of 2026-12-15/16,
 23:37-09:38 UT = 20:37-06:38 CLST. We drive LLAMAS ourselves over VPN +
-screen sharing; the telescope operator (TO) is on Zoom.
+screen sharing; the telescope operator (TO) is on Zoom. A support
+astronomer, Matthias, is with us 15:00-01:00 CLST (18:00-04:00 UT; Chris's
+notes); after that it is the TO.
 
 Sources (read 2026-12-13):
+- Chris Stubbs's LLAMAS notes (LlamasNotes.docx, his email 2026-12-15):
+  support astronomer, calibration file, darks, arc counts. Where they and
+  the manual differ, his notes are newer.
 - "Operating LLAMAS" user's manual v1.1.0 (G. Furesz, 2026-03-08), Google Doc
   1eHn43QGttmaBwVdgFrhRu3N4m3Muiy5p73dxZpJVmCQ. The main source below.
 - LCO Confluence: LLAMAS page and LLAMAS Observing Cookbook
@@ -86,18 +91,27 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
       prompt first). A re-staged plan means a rebuilt package and a new file.
 - [ ] Afternoon calibrations: **not before 15:00 local, finished >= 30 min
       before sunset**; check in with LCO staff first. Calibrate tab, Load
-      configuration file, `std_llamas_cal_sequence.csv` from
-      `~/images/cal_config_files/`. Set the **dark exposure time to the
-      science frame length** (200 s for 3 x 200 s), then **Save As** a new
-      name (never overwrite the standard script). Select all, Execute
-      selected (about 73 min). Check every frame ran and looks right;
-      re-run failures. Open each arc and flat, not just the count: in the
+      configuration file from `~/images/cal_config_files/`: Chris says the
+      **alternative standard calibration sequence** (his notes:
+      "alternative-standard-calibration-seq"; check the exact name there),
+      not `std_llamas_cal_sequence.csv`. **Darks: a stack at every frame
+      length the night uses** (Chris), not one length: 30, 140, 200, 220,
+      230, 250, 300 and 1200 s (the Dec 15 plan; 410 s or 900 s only if a
+      backup needing them runs). Three of each is ~128 min of exposure plus
+      24 SLOW readouts (~27 min), ~2.6 h; with the ~73 min sequence, from
+      15:00 it ends ~18:50, before the 20:07 deadline. Add the DARK lines,
+      then **Save As** a new name (never overwrite the standard script).
+      Select all, Execute selected. The cals are internal, so they can
+      share the daytime with other instruments. Check every frame ran and
+      looks right; re-run failures. **Arcs should reach 20-40K counts**
+      (ObsLog QA column: Pass is good; Fail or Warning, look; "bad image"
+      means a camera failed). Open each arc and flat, not just the count: in the
       training recording the arcs and flats came out wrong on a day the
       same script had worked the day before, and only looking showed it.
 - [ ] After the calibrations: **Apply calibration** (Calibrate tab) so the
       night's quick-look extractions use today's bias/flats.
 - [ ] Sky flats, the last ~15 min before sunset (be ready ~20 min before).
-      No support astronomer tonight: **ASK** the TO who coordinates. Telescope
+      Matthias (support astronomer) coordinates with the TO. Telescope
       at zenith, not tracking, azimuth away from the sun; ask the TO to
       confirm the tertiary points to LLAMAS. Use the ADC (as for science).
       Add two SKYFLAT lines: FAST x1 (test) and SLOW x2-3. Order BLUE
@@ -281,7 +295,8 @@ python -m orchestrator record-night --date 2026-12-15 \
 
 - Is dither available? The manual (Mar 2026) and the training describe it;
   the LLAMAS page says "unavailable" since May 2. The plan uses Single.
-- Who coordinates sky flats with no support astronomer on the night?
+- Settled (Chris's notes): the support astronomer, Matthias, until 01:00
+  CLST, coordinates sky flats with the TO.
 - Guide-star requirements for faint targets (manual: discuss with the TO).
 - Settled: the catalogue's Dec now has 1 decimal on the seconds (the
   training showed the parser taking only SS.S); RA keeps 2. Still load

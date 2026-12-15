@@ -74,6 +74,12 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 TAG = "group sheet:"
+# Rows whose Requested By names our own group are ours: they are on the sheet
+# so the others see our plan, and we stage them from our ranking. Never
+# ingested (Akum, Dec 15: "Anything on the spreadsheet that's marked as
+# Stubbs, you can ignore all the time"). Imported, the faint ones our S/N cut
+# had dropped came back as requests at the old 3x200-250 s.
+OURS = ("stubbs",)
 MATCH_ARCSEC = 2.0   # the queue's same-object radius (api/service.py)
 
 # Column headers as they appear in the workbook, after newlines in the header
@@ -229,6 +235,12 @@ def _key(name) -> str:
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
+def is_ours(requested_by) -> bool:
+    """A sheet row our group put there (Requested By names Stubbs)."""
+    return (not _blank(requested_by)
+            and any(k in str(requested_by).lower() for k in OURS))
+
+
 def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
                   promote=(), reserve=()) -> tuple:
     """Sheet rows -> POST /v1/targets items. Returns (items, warnings).
@@ -254,10 +266,13 @@ def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
     def cell(r, field):
         return r[cols[field]] if field in cols else None
 
-    items = []
+    items, ours = [], []
     for _, r in df.iterrows():
         name = str(cell(r, "target") or "").strip()
         if _blank(name):
+            continue
+        if is_ours(cell(r, "by")):
+            ours.append(name)
             continue
         sheet_pri = parse_priority(cell(r, "priority"))
         if sheet_pri is None:
@@ -327,6 +342,9 @@ def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
             if not _blank(cell(r, field)):
                 item[key] = str(cell(r, field)).strip()
         items.append(item)
+    if ours:
+        warnings.append(f"skipped {len(ours)} row(s) of our own (Requested By "
+                        f"names Stubbs): {', '.join(ours)}")
     return items, warnings
 
 

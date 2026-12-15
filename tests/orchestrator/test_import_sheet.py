@@ -224,3 +224,21 @@ def test_replace_withdraws_only_earlier_imports():
          "notes": "group sheet: done"}]
     assert [t["id"] for t in m.stale(queued, keep_ids=[1],
                                      instrument="LLAMAS")] == [2]
+
+
+def test_our_own_rows_are_never_ingested():
+    """Rows Requested By our group (Stubbs) are on the sheet for the others to
+    see; we stage them from our ranking, so the importer skips them (Akum,
+    Dec 15). Otherwise the faint ones our S/N cut dropped come back as
+    requests at the old exposures."""
+    m = _mod()
+    df = pd.DataFrame([
+        _row(target="AT 2026ameg", ra_deg="40.0", dec_deg="-30.0", pri="2",
+             mag="22.0 in r", exp="3x200s", by="Akum (Stubbs/CfA)"),
+        _row(target="2026anie", ra_deg="51.58", dec_deg="-35.10", pri="3",
+             mag="19 in r", exp="3x900s", by="Conor")])
+    items, warnings = m.rows_to_items(df, instrument="LLAMAS")
+    assert [i["name"] for i in items] == ["2026anie"]
+    assert any("skipped 1 row(s) of our own" in w and "AT 2026ameg" in w
+               for w in warnings)
+    assert m.is_ours("Chris Stubbs") and not m.is_ours("Wenkai")

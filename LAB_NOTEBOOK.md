@@ -767,6 +767,37 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     constant (it lives in the light module because orchestrator.config
     imports astropy, which the prod import test can't load from core).
     Dec 15: 8.9 and 4.5 min per target, reserve about 45 min.
+- **Wenkai's 2025amlc on the Dec 15 tab (Dec 15 morning).** "Unusually Blue
+  Rubin TDE Candidate in AGN, recently fast-fading", g 22.8, 4 x 1200 s (5
+  preferred), sheet priority 1; transits ~03:00 UT at airmass ~1.07. Local
+  copy of the queue (magnets-amlc, port 8904, scratch DB, demo keys; staged
+  with restage_prod --api localhost, run sheet identical to the package's
+  but for the 45-min reserve):
+  - As a backup (P4), and even promoted to P1, the planner leaves it the top
+    backup: one 89-min visit loses to our 19-min ones.
+  - Held a slot (reserved): in at 02:15-03:44; our science 14 -> 10, losing
+    AT2026amas, AT2026ameh, 171303963715960857 (P1) and AT2026akfw,
+    171264332324667429 (P2), all kept as backups; reserve 45 -> 36 min.
+    60 min instead of 80 costs 4 (keeps akfw).
+  - New: `import_sheet.py --reserve NAME` holds a row a fixed slot at the
+    sheet's own priority (implies --promote). Every row is now posted with
+    its reserved state, so a later import without --reserve releases it.
+- **Airmass chart in the run sheet (Akum, after Conor's Dec 8 chart).**
+  scripts/airmass_chart.py draws each visit's airmass in its slot (thick)
+  and the same target all night (thin), WDFS legs grey, another group's
+  target red, LTT1020 a dot, the planner's 1.6 limit dotted. write_run_sheet
+  writes Airmass_<date>.png beside the sheet whenever it builds the PDF, and
+  the PDF gets it as its last page. Style: scripts/mplstyle.txt (Akum's).
+  Tested that the chart's airmass is the planner's. 625 passed.
+- **FOUND: the greedy order takes setting targets late.** AT2026akfw,
+  171264332324667429 and AT2026allh are best at twilight (airmass 1.08-1.11,
+  transit ~01:12-01:24 UT) but are planned 03:12-04:09 at 1.41-1.52, after
+  akwc, ameg, amom and akzd, which transit ~03:15 and would be as good
+  later. The greedy step takes the lowest airmass NOW and never asks who gets
+  worse by waiting. Reordering the same visits within the same gaps (fixed
+  items kept): those three to 1.17-1.20, the four to 1.06-1.07, nothing
+  worse. AT2026ajis (r 23, our faintest) sits at 1.42 at 05:51 against 1.00
+  at 02:39; moving it needs a move across gaps. Not changed yet.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

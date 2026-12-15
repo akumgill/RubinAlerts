@@ -25,6 +25,11 @@ The sheet's own conventions, handled here:
     the sheet's 1-5 maps onto tiers is a choice made per run (--tiers): on a
     night that belongs to us, the group's suggestions come in as backups
     unless named in --promote. P0 is never inferred.
+  * --reserve NAME holds the row a fixed slot (the planner's reserved pass,
+    as for a warm-up) at the sheet's own priority. --promote alone is not
+    always enough: a long visit (4 x 1200 s) at P1 still loses to our short
+    ones and stays a backup. Every row is posted with its reserved state, so
+    an import without --reserve releases a slot an earlier one held.
   * ``Requested By`` is a PERSON, not a program. The program comes from the
     API key; the person is carried through as requested_by.
   * Coordinates: the degree columns when filled, else RA/Dec in sexagesimal.
@@ -47,6 +52,10 @@ Usage:
   # then post, with the key in $MAGNETS_API_KEY
   python scripts/import_sheet.py "<sheet link>" --sheet "15th Dec" \\
       --api https://magnets-collab.onrender.com --promote 2026amin --replace
+
+  # hold one a fixed slot (it keeps the sheet's priority too)
+  python scripts/import_sheet.py "<sheet link>" --sheet "15th Dec" \\
+      --api https://magnets-collab.onrender.com --reserve 2025amlc --replace
 
   # a downloaded copy works too (File > Download > .xlsx, or .csv of one tab)
   python scripts/import_sheet.py "MAGNETS Targets.xlsx" --sheet "15th Dec" --dry-run
@@ -221,12 +230,15 @@ def _key(name) -> str:
 
 
 def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
-                  promote=()) -> tuple:
+                  promote=(), reserve=()) -> tuple:
     """Sheet rows -> POST /v1/targets items. Returns (items, warnings).
 
     ``promote`` names rows that keep the sheet's own priority (as-written)
-    whatever ``tiers`` says. Each item also carries ``sheet_priority`` (the
-    sheet's 1-5) for review; it is stripped before posting."""
+    whatever ``tiers`` says. ``reserve`` names rows that also hold a fixed
+    slot (``reserved``); a reserved row is promoted too. Every item carries
+    ``reserved`` (True or False), so a later import without the name releases
+    the slot. Each item also carries ``sheet_priority`` (the sheet's 1-5) for
+    review; it is stripped before posting."""
     cols = _match_columns(df.columns)
     warnings = []
     for required in ("target", "priority", "exposure"):
@@ -236,7 +248,8 @@ def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
     missing = [f for f in FIELD_PATTERNS if f not in cols]
     if missing:
         warnings.append(f"columns not found (skipped): {', '.join(missing)}")
-    promote = {_key(p) for p in promote if str(p).strip()}
+    reserve = {_key(p) for p in reserve if str(p).strip()}
+    promote = {_key(p) for p in promote if str(p).strip()} | reserve
 
     def cell(r, field):
         return r[cols[field]] if field in cols else None
@@ -254,6 +267,7 @@ def rows_to_items(df, instrument: str = "LLAMAS", tiers: str = "as-written",
         item = {
             "name": name,
             "priority": tier_for(sheet_pri, "as-written" if promoted else tiers),
+            "reserved": _key(name) in reserve,
             "instrument": instrument,
             "sheet_priority": sheet_pri,
         }
@@ -417,8 +431,9 @@ def review_table(items) -> str:
         exp = (f"{it['n_exposures']} x {it['exposure_seconds']:g} s"
                if it.get("n_exposures") else "--")
         pos = f"{it['ra']:.5f}, {it['dec']:+.5f}" if "ra" in it else "--"
+        tier = it["priority"] + (", reserved" if it.get("reserved") else "")
         lines.append(f"| {it['name']} | {it.get('sheet_priority') or '?'} | "
-                     f"{it['priority']} | {mag} | {exp} | {pos} | "
+                     f"{tier} | {mag} | {exp} | {pos} | "
                      f"{it.get('requested_by', '')} |")
     return "\n".join(lines)
 
@@ -438,6 +453,9 @@ def main(argv=None) -> int:
     ap.add_argument("--promote", default="",
                     help="comma-separated targets that keep the sheet's own "
                          "priority (1 -> P1 ...) whatever --tiers says")
+    ap.add_argument("--reserve", default="",
+                    help="comma-separated targets that hold a fixed slot in "
+                         "the plan (implies --promote for them)")
     ap.add_argument("--api", help="API base URL (omit with --dry-run)")
     ap.add_argument("--key", default=os.environ.get("MAGNETS_API_KEY"),
                     help="bearer key, default $MAGNETS_API_KEY (keeps it off "
@@ -461,16 +479,20 @@ def main(argv=None) -> int:
 
     df, tab = read_table(args.source, args.sheet)
     promote = [p for p in args.promote.split(",") if p.strip()]
-    items, warnings = rows_to_items(df, args.instrument, args.tiers, promote)
+    reserve = [p for p in args.reserve.split(",") if p.strip()]
+    items, warnings = rows_to_items(df, args.instrument, args.tiers, promote,
+                                    reserve)
     on_sheet = {_key(i["name"]) for i in items}
-    unknown = [p for p in promote if _key(p) not in on_sheet]
-    if unknown:
-        logger.error("--promote names not on the sheet: %s", ", ".join(unknown))
-        return 2
+    for flag, names in (("--promote", promote), ("--reserve", reserve)):
+        unknown = [p for p in names if _key(p) not in on_sheet]
+        if unknown:
+            logger.error("%s names not on the sheet: %s", flag, ", ".join(unknown))
+            return 2
     for w in warnings:
         logger.warning("%s", w)
-    logger.info("%d target(s) on tab %r; tiers %s%s", len(items), tab,
-                args.tiers, f", promoted: {', '.join(promote)}" if promote else "")
+    logger.info("%d target(s) on tab %r; tiers %s%s%s", len(items), tab,
+                args.tiers, f", promoted: {', '.join(promote)}" if promote else "",
+                f", reserved: {', '.join(reserve)}" if reserve else "")
 
     queued = []
     if args.api and args.key:

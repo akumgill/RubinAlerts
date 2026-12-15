@@ -146,6 +146,38 @@ def test_backup_tiers_with_a_promoted_row():
              pri="4", mag="22 in r", exp="4x1200s", by="Conor")])
     items, _ = m.rows_to_items(df, tiers="backup", promote=["2026 AMIN"])
     assert [i["priority"] for i in items] == ["P1", "P4", "P5"]
+    # nothing reserved unless named, and every row says so (a re-import
+    # without --reserve releases a slot an earlier one held)
+    assert [i["reserved"] for i in items] == [False, False, False]
+
+
+def test_a_reserved_row_holds_a_slot_at_the_sheets_priority():
+    """2025amlc (Wenkai, Dec 15): 4 x 1200 s at P1 still lost to our short
+    visits and stayed a backup; --reserve holds it a fixed slot, and a
+    reserved row keeps the sheet's priority without --promote."""
+    m = _mod()
+    df = pd.DataFrame([
+        _row(target="2025amlc", ra_deg="58.766029", dec_deg="-49.211928",
+             pri="1", mag="22.8 in g", exp="4×1200 s (5×1200 s preferred)",
+             by="Wenkai"),
+        _row(target="2026adpo", ra_deg="56.301452", dec_deg="-35.571882",
+             pri="2", mag="22 in r", exp="4x1200s", by="Conor")])
+    items, _ = m.rows_to_items(df, tiers="backup", reserve=["2025 AMLC"])
+    assert [(i["name"], i["priority"], i["reserved"]) for i in items] == [
+        ("2025amlc", "P1", True), ("2026adpo", "P4", False)]
+    assert "P1, reserved" in m.review_table(items)
+
+
+def test_reserve_naming_a_row_not_on_the_sheet_stops(tmp_path, capsys):
+    m = _mod()
+    csv = tmp_path / "tab.csv"
+    pd.DataFrame([_row(target="2025amlc", ra_deg="58.766029",
+                       dec_deg="-49.211928", pri="1", mag="22.8 in g",
+                       exp="4x1200", by="Wenkai")]).to_csv(csv, index=False)
+    assert m.main([str(csv), "--dry-run", "--reserve", "2025amlx"]) == 2
+    assert m.main([str(csv), "--dry-run", "--json", "--reserve", "2025amlc"]) == 0
+    out = capsys.readouterr().out
+    assert '"reserved": true' in out and "P1, reserved" in out
 
 
 def test_missing_required_column_is_an_error_not_a_silent_skip():

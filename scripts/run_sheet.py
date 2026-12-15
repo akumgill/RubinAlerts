@@ -29,7 +29,9 @@ the ObsLog airmass when given, otherwise the earliest leg of the full-night
 plan not yet marked done. The resolution is printed.
 
 Writes RunSheet_<YYYYMMDD>[_from<HHMM>].md and .pdf to --out-dir, and prints
-the Markdown.
+the Markdown. With the PDF comes Airmass_<YYYYMMDD>[_from<HHMM>].png, the
+airmass of each visit in its slot (scripts/airmass_chart.py), which is also
+the PDF's last page.
 """
 from __future__ import annotations
 
@@ -333,7 +335,8 @@ def replan_command(api: str, date: str) -> str:
             f'--key "$STUBBS_KEY" --from now --done "<names taken so far>"')
 
 
-def render_markdown(plan, visits, backups, date, api, extra_notes) -> str:
+def render_markdown(plan, visits, backups, date, api, extra_notes,
+                    chart: str = None) -> str:
     L = [f"# Run sheet, {date}", ""]
     L += [f"{x}  " for x in _header(plan, date, visits)] + [""]
     for n in extra_notes:
@@ -358,14 +361,17 @@ def render_markdown(plan, visits, backups, date, api, extra_notes) -> str:
                      f"| {b['window']} | {b['latest']} | {b['note']} |")
     L += ["", "**Rules**", ""] + [f"{i}. {r}" for i, r in enumerate(RULES, 1)]
     L += ["", "**Re-plan**", "", "```", replan_command(api, date), "```", ""]
+    if chart:
+        L += ["**Airmass**", "", f"![Airmass of each visit]({chart})", ""]
     return "\n".join(L)
 
 
-def render_tex(plan, visits, backups, date, api, extra_notes) -> str:
+def render_tex(plan, visits, backups, date, api, extra_notes,
+               chart: str = None) -> str:
     from orchestrator.obsfiles import _tex_escape as esc
     L = [r"\documentclass[10pt]{article}",
          r"\usepackage[landscape,margin=1.2cm]{geometry}",
-         r"\usepackage{longtable,array}",
+         r"\usepackage{longtable,array,graphicx}",
          r"\usepackage[T1]{fontenc}",
          r"\pagestyle{empty}\setlength{\parindent}{0pt}",
          r"\renewcommand{\arraystretch}{1.25}",
@@ -401,9 +407,30 @@ def render_tex(plan, visits, backups, date, api, extra_notes) -> str:
     L += [r"\item " + esc(r) for r in RULES]
     L += [r"\end{enumerate}",
           r"\textbf{Re-plan:} \texttt{"
-          + esc(replan_command(api, date)).replace("--", "-{}-") + "}",
-          r"\end{document}"]
+          + esc(replan_command(api, date)).replace("--", "-{}-") + "}"]
+    if chart:
+        L += [r"\newpage\centering",
+              r"\includegraphics[width=\linewidth,height=0.92\textheight,"
+              r"keepaspectratio]{" + chart + "}"]
+    L += [r"\end{document}"]
     return "\n".join(L) + "\n"
+
+
+def airmass_chart(plan: dict, out_dir: str, stem: str) -> str | None:
+    """Write <stem>.png (scripts/airmass_chart.py) into out_dir; return its
+    file name, or None (no matplotlib, or the plot failed: the sheet goes
+    out without it rather than not at all)."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "airmass_chart", os.path.join(_REPO, "scripts", "airmass_chart.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        path = mod.plot_night(plan, os.path.join(out_dir, stem + ".png"))
+    except Exception as exc:          # noqa: BLE001 - the chart is optional
+        logger.warning("no airmass chart: %s", exc)
+        return None
+    return os.path.basename(path) if path else None
 
 
 def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None,
@@ -417,12 +444,13 @@ def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None
     # even when the sheet was made from a local copy
     api = (api if api and "localhost" not in api
            and "127.0.0.1" not in api else PROD_API)
-    md = render_markdown(plan, visits, backups, date, api, list(extra))
     stem = "RunSheet_" + date.replace("-", "")
     if plan.get("replanned_from"):
         stem += "_from" + plan["replanned_from"].replace(":", "")
     out = os.path.expanduser(out_dir)
     os.makedirs(out, exist_ok=True)
+    chart = airmass_chart(plan, out, stem.replace("RunSheet_", "Airmass_")) if pdf else None
+    md = render_markdown(plan, visits, backups, date, api, list(extra), chart)
     with open(os.path.join(out, stem + ".md"), "w") as f:
         f.write(md)
     if not pdf:
@@ -432,7 +460,7 @@ def write_run_sheet(plan: dict, date: str, api, out_dir: str, notes: dict = None
         return 0, md
     tex = os.path.join(out, stem + ".tex")
     with open(tex, "w") as f:
-        f.write(render_tex(plan, visits, backups, date, api, list(extra)))
+        f.write(render_tex(plan, visits, backups, date, api, list(extra), chart))
     for _ in range(2):      # longtable settles column widths on the 2nd pass
         proc = subprocess.run(["pdflatex", "-interaction=nonstopmode",
                                "-halt-on-error", "-output-directory", out, tex],

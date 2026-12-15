@@ -269,6 +269,14 @@ python -m orchestrator record-night --date 2026-12-15 \
     --candidates nights/dec15_cuts/ut20261215/candidates.csv
 ```
 
+- [ ] **Night Report before disconnecting** (linked from
+      http://observer.lco.cl, on the VPN): time lost to weather and to
+      technical problems, anything that broke, and our remote setup (OS,
+      screen size and resolution, bandwidth; LCO asks for this). On the last
+      night of the run, also the **Run-Report** (same page). If another
+      night follows, put tomorrow's afternoon connect time in the report.
+      (LCO remote observing guidelines 2.0, lco.cl.)
+
 ## Open questions for LCO
 
 - Is dither available? The manual (Mar 2026) and the training describe it;

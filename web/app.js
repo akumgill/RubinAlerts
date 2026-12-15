@@ -126,6 +126,10 @@ const startable = (t, am, hhmm, limit) => hasBin(t)
 const resTag = (o) => !o || !o.reserved ? "" :
   `<span class="stdtag restag">${String(o.target || o.name || "").includes("@am") ? "standard"
     : o.warmup ? "warm-up" : "reserved"}</span>`;
+// The person a sheet or collaborator target is for, under its program (the
+// program is whose key sent it in); the sheet's note as its tooltip.
+const forTag = (o, note) => !o || !o.requested_by ? "" :
+  `<span class="reqby"${note ? ` title="${esc(note)}"` : ""}>for ${esc(o.requested_by)}</span>`;
 // "Right now" order: an interrupt (P0) first, then reserved slots, then tiers.
 const nowRank = (t) => (t.tier === "P0" ? 0 : t.reserved ? 1 : 2);
 const windowFlag = (flag, note) =>
@@ -753,7 +757,7 @@ function renderRightNow() {
           return `<div class="rn-card ${k < 3 ? "top" : ""} ${t.name === pinned ? "pinned" : ""}" data-name="${esc(t.name)}" style="border-left-color:${RAW[t.program]}">
             <span class="rn-rank">${k + 1}</span>${chip(t.tier)}${resTag(t)}
             <div class="rn-main"><span class="nm">${esc(t.name)}</span>
-              <div class="sub"><span>${esc(t.program)}</span><span>airmass ${o.am == null ? "—" : o.am.toFixed(2)}</span><span>r ${t.mag == null ? "—" : esc(t.mag)}</span><span>~${esc(t.exp_est)}m</span><span>${inplan}</span></div>
+              <div class="sub"><span>${esc(t.program)}${t.requested_by ? ` · for ${esc(t.requested_by)}` : ""}</span><span>airmass ${o.am == null ? "—" : o.am.toFixed(2)}</span><span>r ${t.mag == null ? "—" : esc(t.mag)}</span><span>~${esc(t.exp_est)}m</span><span>${inplan}</span></div>
             </div></div>`;
         }).join("")
       : '<div class="rn-head">Nothing above the airmass limit at this moment.</div>';
@@ -807,7 +811,7 @@ function renderPlan() {
     const nominal = e.utc ? `<span class="nominal">nominal ≈ ${esc(e.utc)}</span>` : "";
     return `<tr><td class="num">${i + 1}</td>
       <td>${objLink(e.target, e.ra != null ? e.ra : t.ra, e.dec != null ? e.dec : t.dec)}${nominal}</td>
-      <td><span class="dot" style="background:${RAW[e.program]}"></span>${esc(e.program)}</td>
+      <td><span class="dot" style="background:${RAW[e.program]}"></span>${esc(e.program)}${forTag(e, e.request_note)}</td>
       <td>${chip(e.tier)}${resTag(e)}</td>
       <td class="num">${win}</td><td class="num">${best}</td>
       <td class="num">${e.mag == null ? "—" : esc(e.mag)}</td>
@@ -1004,7 +1008,7 @@ function queueRow(t, caller, brk) {
     : "";
   return `<tr class="q${brk ? " tierbreak" : ""}${mine ? " mine" : ""}" data-prog="${esc(t.program)}">
     <td>${pick}</td><td>${chip(t.tier)}</td><td>${objLink(t.name, t.ra, t.dec)}${obsMark}</td>
-    <td><span class="dot" style="background:${RAW[t.program] || "var(--slate)"}"></span>${esc(t.program)}</td>
+    <td><span class="dot" style="background:${RAW[t.program] || "var(--slate)"}"></span>${esc(t.program)}${forTag(t)}</td>
     <td class="num">${t.mag == null ? "—" : esc(t.mag)}</td><td>${st}</td>
     <td>${manage}</td></tr>`;
 }

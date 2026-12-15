@@ -826,6 +826,27 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     1.08, akgi 1.06 -> 1.38, allh stays 1.38 behind akwc). Without the
     priority rule: 26.6 and 28.3. No overlaps, nothing past its latest start
     or outside its window, same hours. Tests on tonight's trap; 628 passed.
+- **The site names who a sheet target is for (Akum: "Wenkai's proposal
+  should also show up on the website").** It did show, but as CfA-Stubbs
+  only, the program whose key imported the sheet; Wenkai appeared nowhere.
+  The plan rows already carried requested_by; the dashboard's queue and
+  target rows now do too (request_fields, so our ranking's own targets name
+  nobody), and the plan table, the queue and the Right-now cards print "for
+  Wenkai" under the program, the sheet's note as the plan row's tooltip.
+- **Diagnostics on the selection page (Akum's ask, Dec 15).** Four panels
+  between the summary and the ranked table, drawn in the browser from the
+  upload's own fields (prod has no matplotlib): redshift by source (spec-z
+  from TNS or a NED host, Legacy host photo-z, or only the SALT2 free-z);
+  peak magnitude, the top 20 by rank against the rest; the sky, shaded where
+  a target reaches airmass 1.6 in tonight's dark time at Las Campanas; and
+  peak magnitude against measured z with a SN Ia at peak (M = -19.3, flat
+  LCDM 70/0.3, no K-correction). Light-curve z is left off the last panel:
+  it is fitted as a Ia, so it sits on the line by construction. Dec 15: 95
+  of 189 have a measured z (73 spec, 22 host photo-z). Checked against
+  astropy: distance modulus exact at z 0.1 and 0.3, altitudes within 0.1
+  deg, dark window within 2 min of the planner's 01:12-08:03. The z-source
+  hues passed the dataviz palette check in both themes. Local only; push
+  after Akum's meeting with Chris, on their word.
 - **nights/ cleaned (Akum).** Kept dec15_package_cuts, dec15_cuts (the
   ranking; its candidates.csv fills the ledger), dec15_cuts_stage (stage.yaml,
   notes.yaml), nightly and funnel_history.jsonl (the daily selection). The

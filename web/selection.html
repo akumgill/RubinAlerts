@@ -110,6 +110,33 @@
       --band-u:#b394d6; --band-g:#57b493; --band-r:#d47a4e; --band-i:#e07ab0;
       --band-z:#c9a04e; --band-y:#a3aab3; --band-c:#5ab4d6; --band-o:#d9a44a;
     }
+    /* diagnostics panels. Redshift-source hues, validated with the dataviz
+       palette check against --panel in both themes (all adjacent pairs pass) */
+    :root{ --zs-spec:#3d6ea5; --zs-phot:#b3802e; --zs-lc:#6a4a86; }
+    @media (prefers-color-scheme: dark){
+      :root:not([data-theme="light"]){ --zs-spec:#4f8fdb; --zs-phot:#c58f2c; --zs-lc:#a184d6; }
+    }
+    :root[data-theme="dark"]{ --zs-spec:#4f8fdb; --zs-phot:#c58f2c; --zs-lc:#a184d6; }
+    .diag>summary{cursor:pointer;list-style:none;}
+    .diag>summary::-webkit-details-marker{display:none;}
+    .diag>summary h2{display:inline;}
+    .diag>summary h2::before{content:"\25BE";display:inline-block;width:1em;color:var(--faint);font-size:.8em;}
+    .diag:not([open])>summary h2::before{content:"\25B8";}
+    .diaggrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(24rem,1fr));
+      gap:.8rem 1rem;margin:.6rem 0 .4rem;}
+    .diagcard{background:var(--panel);border:1px solid var(--hair);border-radius:6px;
+      padding:.7rem .8rem .55rem;min-width:0;}
+    .diagcard h4{margin:0;font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--slate);}
+    .diagcard .dsub{font-size:.72rem;color:var(--faint);margin:.15rem 0 .3rem;line-height:1.35;}
+    .diag-svg{display:block;width:100%;height:auto;}
+    .diag-svg .hit{fill:transparent;}
+    .diag-svg .hit:hover{fill:color-mix(in srgb, var(--ink) 6%, transparent);}
+    .lc-legend .sq{display:inline-block;width:.65rem;height:.65rem;border-radius:2px;
+      margin-right:.3rem;vertical-align:-.05rem;}
+    .lc-legend .ln{display:inline-block;width:1.1rem;height:0;border-top:1.5px dashed var(--slate);
+      margin-right:.3rem;vertical-align:.2rem;}
+    .lc-legend .rg{display:inline-block;width:.9rem;height:.65rem;border-radius:2px;
+      background:color-mix(in srgb, var(--ink) 9%, transparent);margin-right:.3rem;vertical-align:-.05rem;}
     .lc-legend{display:flex;gap:.8rem;flex-wrap:wrap;font-size:.72rem;color:var(--slate);
       font-family:var(--mono);margin-top:.25rem;}
     .lc-legend .sw{display:inline-block;width:.65rem;height:.65rem;border-radius:50%;
@@ -159,6 +186,11 @@
     <div class="nights" id="nightpills"></div>
 
     <div class="summary" id="nightsummary"></div>
+
+    <details class="diag" open>
+      <summary><h2>Diagnostics <span class="hint">where this night&rsquo;s candidates sit in redshift, brightness and on the sky &mdash; hover a bar or a point for its numbers; the table below lists every candidate</span></h2></summary>
+      <div class="diaggrid" id="diaggrid"></div>
+    </details>
 
     <h2 id="cand-h">Ranked candidates <span class="hint" id="cand-hint">the pipeline&rsquo;s ordering for this night &mdash; score/hr = P &times; V(z) &times; G &times; U per unit exposure on new nights (hover a score for the factor breakdown); older nights rank by the multiplicative merit</span></h2>
     <div class="tablewrap"><table>

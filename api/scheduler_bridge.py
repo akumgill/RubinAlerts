@@ -826,6 +826,9 @@ def _target_row(t, airmass, plan, sched, over, estimate_exposure_minutes,
     return {
         "program": t.program,
         "name": t.name,
+        # the person a sheet or collaborator target is for (none on our
+        # ranking's own), shown under the program on the site
+        "requested_by": request_fields(t).get("requested_by") or None,
         "tier": t.priority,
         "reserved": _is_reserved(t),
         "warmup": _is_reserved(t) and str(t.notes or "").lstrip().lower().startswith("warm-up"),
@@ -881,6 +884,7 @@ def _compute_dashboard(service, date, instrument, airmass_limit) -> dict:
     over = {o["target"] for o in plan.get("overflow", [])}
     queue_targets = [{
         "id": t.id, "name": t.name, "program": t.program,
+        "requested_by": request_fields(t).get("requested_by") or None,
         "tier": t.priority, "reserved": _is_reserved(t), "instrument": t.instrument,
         "mag": None if not math.isfinite(t.mag) else round(t.mag, 1),
         "exposure_minutes": None if not math.isfinite(t.exposure_minutes)

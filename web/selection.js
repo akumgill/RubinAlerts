@@ -291,6 +291,7 @@ function renderAll() {
   renderHeader();
   renderNightPills();
   renderSummary();
+  renderDiagnostics();
   renderCandidates();
   renderPersistence();
 }
@@ -315,6 +316,7 @@ function selectNight(ix) {
   OPEN_IXS.clear();
   renderNightPills();
   renderSummary();
+  renderDiagnostics();
   renderCandidates();
   renderHeader();
 }
@@ -371,6 +373,291 @@ function renderSummary() {
   $("nightsummary").innerHTML = stats
     .map(([v, l]) => `<div class="stat"><span class="v">${esc(v)}</span><span class="l">${esc(l)}</span></div>`).join("")
     + (s.backfilled ? '<div class="stat" title="Retrospective re-run: fits use photometry and classifications as of upload time, not the night itself"><span class="v">↺</span><span class="l">backfilled</span></div>' : "");
+}
+
+// ===================================================================
+// Diagnostics: the night's candidates in redshift, brightness and sky.
+// Dependency-free SVG; candidates arrive in rank order, so index + 1 is
+// the rank the table shows, and the first TOP_N are the table's default.
+// ===================================================================
+const DIAG_AIRMASS = 1.6;    // the planner's LLAMAS limit (orchestrator/config.py max_airmass)
+const LCO = { lat: -29.0146, lon: -70.6917 };
+const D2R = Math.PI / 180;
+const SN_IA_PEAK_M = -19.3;  // peak absolute mag of a SN Ia (H0 = 70), no K-correction
+const ZSRC = [
+  { key: "spec", label: "spec-z (TNS, NED host)", col: "var(--zs-spec)" },
+  { key: "phot", label: "host photo-z (Legacy)", col: "var(--zs-phot)" },
+  { key: "lc", label: "light-curve fit only (~z)", col: "var(--zs-lc)" },
+];
+const TOPCOL = "var(--copper)", RESTCOL = "var(--faint)";
+const DFONT = "font:.6rem var(--mono);fill:var(--faint)";
+
+// the redshift the table shows, and where it comes from
+function zOf(c) {
+  if (c.z != null && isFinite(c.z)) {
+    return { z: c.z, key: /phot/i.test(String(c.z_source || "")) ? "phot" : "spec" };
+  }
+  if (c.salt_z != null && isFinite(c.salt_z)) return { z: c.salt_z, key: "lc" };
+  return null;
+}
+
+// ---- sky: Las Campanas, low-precision but minutes-accurate ------------
+const lstDeg = (jd) =>
+  (((280.46061837 + 360.98564736629 * (jd - 2451545.0) + LCO.lon) % 360) + 360) % 360;
+function altDeg(ra, dec, jd) {
+  const ha = (lstDeg(jd) - ra) * D2R, d = dec * D2R, p = LCO.lat * D2R;
+  return Math.asin(Math.sin(p) * Math.sin(d) + Math.cos(p) * Math.cos(d) * Math.cos(ha)) / D2R;
+}
+function sunAltDeg(jd) {
+  const n = jd - 2451545.0;
+  const g = (357.528 + 0.9856003 * n) * D2R;
+  const lam = (280.460 + 0.9856474 * n + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * D2R;
+  const eps = (23.439 - 4e-7 * n) * D2R;
+  const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)) / D2R;
+  return altDeg(ra, Math.asin(Math.sin(eps) * Math.sin(lam)) / D2R, jd);
+}
+// Dark time (sun 18 deg down) of the night that starts on the stamp's date:
+// [jd0, jd1], or null. The night's mjd is 00:00 UT of that date.
+function darkWindow(mjd) {
+  const jd = mjd + 2400000.5;
+  let a = null;
+  for (let t = jd + 0.6; t <= jd + 1.5; t += 2 / 1440) {
+    const dark = sunAltDeg(t) < -18;
+    if (dark && a == null) a = t;
+    if (!dark && a != null) return [a, t];
+  }
+  return null;
+}
+// Sky cells (3 deg Dec x 4 deg RA) that reach DIAG_AIRMASS in dark time, as
+// RA runs per Dec row: [[dec0, ra0, ra1], ...].
+function observableRuns(win) {
+  const altMin = Math.asin(1 / DIAG_AIRMASS) / D2R;
+  const times = [];
+  for (let k = 0; k <= 24; k++) times.push(win[0] + (win[1] - win[0]) * k / 24);
+  const runs = [];
+  for (let dec = -90; dec < 30; dec += 3) {
+    let start = null;
+    for (let ra = 0; ra <= 360; ra += 4) {
+      const ok = ra < 360 && times.some((t) => altDeg(ra + 2, dec + 1.5, t) >= altMin);
+      if (ok && start == null) start = ra;
+      if (!ok && start != null) { runs.push([dec, start, ra]); start = null; }
+    }
+  }
+  return runs;
+}
+const utHM = (jd) => {
+  const m = Math.round((((jd + 0.5) % 1) + 1) % 1 * 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+};
+
+// distance modulus, flat LCDM (H0 = 70, Om = 0.3), Simpson's rule
+function distMod(z) {
+  const N = 100, om = 0.3;
+  let s = 0;
+  for (let i = 0; i <= N; i++) {
+    const zi = z * i / N;
+    s += (i === 0 || i === N ? 1 : i % 2 ? 4 : 2) / Math.sqrt(om * (1 + zi) ** 3 + 1 - om);
+  }
+  const dlMpc = (1 + z) * (299792.458 / 70) * s * z / (3 * N);
+  return 5 * Math.log10(dlMpc * 1e5);
+}
+
+const countStep = (m) => (m <= 8 ? 2 : m <= 20 ? 5 : m <= 50 ? 10 : 20);
+// a column whose top end is rounded (4px), square at its base
+function colPath(x, y, w, h, r) {
+  r = Math.min(r, h, w / 2);
+  return `M${x.toFixed(1)},${(y + h).toFixed(1)}V${(y + r).toFixed(1)}` +
+    `Q${x.toFixed(1)},${y.toFixed(1)} ${(x + r).toFixed(1)},${y.toFixed(1)}` +
+    `H${(x + w - r).toFixed(1)}Q${(x + w).toFixed(1)},${y.toFixed(1)} ` +
+    `${(x + w).toFixed(1)},${(y + r).toFixed(1)}V${(y + h).toFixed(1)}Z`;
+}
+
+const DW = 460, DH = 236, DML = 36, DMR = 12, DMT = 10, DMB = 34;
+const DPW = DW - DML - DMR, DPH = DH - DMT - DMB;
+const svgOpen = (aria) => `<svg class="diag-svg" viewBox="0 0 ${DW} ${DH}"
+  preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(aria)}">`;
+const axisLabels = (xlab, ylab) =>
+  `<text x="${DML + DPW / 2}" y="${DH - 4}" text-anchor="middle" style="${DFONT}">${esc(xlab)}</text>` +
+  `<text x="10" y="${DMT + DPH / 2}" text-anchor="middle" style="${DFONT}"
+    transform="rotate(-90 10 ${DMT + DPH / 2})">${esc(ylab)}</text>`;
+
+// Stacked columns. bins: [{x0, x1, label, parts: [{n, col, name}]}]; the
+// first part sits on the baseline. 2px surface gap between segments.
+function histSvg(bins, xticks, xlab, aria) {
+  if (!bins.length) return '<div class="lc-note">nothing to plot</div>';
+  const x0 = bins[0].x0, x1 = bins[bins.length - 1].x1;
+  const tot = (b) => b.parts.reduce((a, p) => a + p.n, 0);
+  const step = countStep(Math.max(1, ...bins.map(tot)));
+  const ymax = Math.max(step, Math.ceil(Math.max(1, ...bins.map(tot)) / step) * step);
+  const ax = (x) => DML + (x - x0) / (x1 - x0) * DPW;
+  const ay = (n) => DMT + DPH - n / ymax * DPH;
+  let s = svgOpen(aria);
+  for (let v = 0; v <= ymax; v += step) {
+    s += `<line x1="${DML}" y1="${ay(v).toFixed(1)}" x2="${DW - DMR}" y2="${ay(v).toFixed(1)}" stroke="var(--hair2)"/>` +
+      `<text x="${DML - 5}" y="${(ay(v) + 2.5).toFixed(1)}" text-anchor="end" style="${DFONT}">${v}</text>`;
+  }
+  bins.forEach((b) => {
+    const slot = ax(b.x1) - ax(b.x0);
+    const w = Math.min(24, slot - 2), x = ax(b.x0) + (slot - w) / 2;
+    const segs = b.parts.filter((p) => p.n > 0);
+    let acc = 0;
+    segs.forEach((p, k) => {
+      const yTop = ay(acc + p.n), yBot = ay(acc) - (k > 0 ? 2 : 0);
+      const h = Math.max(0.5, yBot - yTop);
+      s += k === segs.length - 1
+        ? `<path d="${colPath(x, yTop, w, h, 4)}" fill="${p.col}"/>`
+        : `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${p.col}"/>`;
+      acc += p.n;
+    });
+    const tip = `${b.label}: ${tot(b)}` +
+      (segs.length ? " (" + segs.map((p) => `${p.n} ${p.name}`).join(", ") + ")" : "");
+    s += `<rect class="hit" x="${ax(b.x0).toFixed(1)}" y="${DMT}" width="${slot.toFixed(1)}" height="${DPH}"><title>${esc(tip)}</title></rect>`;
+  });
+  s += `<line x1="${DML}" y1="${DMT + DPH}" x2="${DW - DMR}" y2="${DMT + DPH}" stroke="var(--hair)"/>`;
+  xticks.forEach(([v, lab]) => {
+    s += `<text x="${ax(v).toFixed(1)}" y="${DMT + DPH + 13}" text-anchor="middle" style="${DFONT}">${esc(lab)}</text>`;
+  });
+  return s + axisLabels(xlab, "candidates") + "</svg>";
+}
+
+// a point with a 2px surface ring and a hover target bigger than the mark
+const dot = (x, y, col, tip) =>
+  `<circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8"><title>${esc(tip)}</title></circle>` +
+  `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="${col}" stroke="var(--panel)" stroke-width="2" pointer-events="none"/>`;
+const candTip = (c, i, extra) =>
+  `#${i + 1} ${c.tns_name || c.ztf_oid || c.diaObjectId || "?"} · ${extra}`;
+const legend = (items) => `<div class="lc-legend">` + items.map(([kind, col, lab]) =>
+  `<span><span class="${kind}"${col ? ` style="background:${col}"` : ""}></span>${esc(lab)}</span>`).join("") + "</div>";
+const card = (title, sub, body, leg) =>
+  `<div class="diagcard"><h4>${esc(title)}</h4><div class="dsub">${sub}</div>${body}${leg}</div>`;
+
+function zPanel(cands) {
+  const W = 0.025, ZMAX = 0.5;
+  const bins = [];
+  for (let z = 0; z < ZMAX - 1e-9; z += W) {
+    bins.push({ x0: z, x1: z + W, label: `z ${z.toFixed(3)}-${(z + W).toFixed(3)}`, parts: ZSRC.map((s) => ({ n: 0, col: s.col, name: s.key === "lc" ? "light-curve fit" : s.key === "phot" ? "host photo-z" : "spec-z" })) });
+  }
+  bins.push({ x0: ZMAX, x1: ZMAX + W, label: `z ${ZMAX} and above`, parts: ZSRC.map((s, k) => ({ ...bins[0].parts[k], n: 0 })) });
+  const counts = { spec: 0, phot: 0, lc: 0 };
+  cands.forEach((c) => {
+    const zz = zOf(c);
+    if (!zz) return;
+    counts[zz.key]++;
+    const b = Math.min(bins.length - 1, Math.floor(Math.max(0, zz.z) / W));
+    bins[b].parts[ZSRC.findIndex((s) => s.key === zz.key)].n++;
+  });
+  const ticks = [0, 0.1, 0.2, 0.3, 0.4, 0.5].map((v) => [v, v === 0.5 ? "0.5+" : v.toFixed(1)]);
+  return card("Redshift by source",
+    `${counts.spec + counts.phot} of ${cands.length} have a measured z. The rest show the SALT2 free-z estimate, the table's ~z.`,
+    histSvg(bins, ticks, "z", "redshift histogram by source"),
+    legend(ZSRC.map((s) => ["sq", s.col, `${s.label}: ${counts[s.key]}`])));
+}
+
+function magPanel(cands) {
+  const mags = cands.map((c) => c.peak_mag).filter((m) => m != null && isFinite(m));
+  if (!mags.length) return card("Peak magnitude", "no peak magnitudes on this night", "", "");
+  const lo = Math.floor(Math.min(...mags) * 2) / 2, hi = Math.ceil(Math.max(...mags) * 2) / 2 + 0.5;
+  const bins = [];
+  for (let m = lo; m < hi - 1e-9; m += 0.5) {
+    bins.push({ x0: m, x1: m + 0.5, label: `mag ${m.toFixed(1)}-${(m + 0.5).toFixed(1)}`,
+      parts: [{ n: 0, col: TOPCOL, name: `in the top ${TOP_N}` }, { n: 0, col: RESTCOL, name: `outside the top ${TOP_N}` }] });
+  }
+  cands.forEach((c, i) => {
+    if (c.peak_mag == null || !isFinite(c.peak_mag)) return;
+    const b = Math.min(bins.length - 1, Math.floor((c.peak_mag - lo) / 0.5));
+    bins[b].parts[i < TOP_N ? 0 : 1].n++;
+  });
+  const ticks = [];
+  for (let m = Math.ceil(lo); m < hi; m += 1) ticks.push([m, String(m)]);
+  const nTop = cands.slice(0, TOP_N).filter((c) => c.peak_mag != null).length;
+  return card("Peak magnitude",
+    `The fitted peak, in each light curve's own band. The top ${TOP_N} by rank sit on the baseline.`,
+    histSvg(bins, ticks, "peak mag", "peak magnitude histogram"),
+    legend([["sq", TOPCOL, `top ${TOP_N} by rank: ${nTop}`], ["sq", RESTCOL, `the rest: ${mags.length - nTop}`]]));
+}
+
+function skyPanel(cands, n) {
+  const ax = (ra) => DML + (360 - ra) / 360 * DPW;      // RA grows to the left, as on the sky
+  const ay = (dec) => DMT + (30 - dec) / 120 * DPH;
+  const win = n && n.mjd != null ? darkWindow(n.mjd) : null;
+  let s = svgOpen("candidates on the sky");
+  if (win) {
+    // one path, so the cells' overlaps fill once (no seams between rows)
+    const d = observableRuns(win).map(([dec, r0, r1]) =>
+      `M${ax(r1).toFixed(1)},${(ay(dec + 3) - 0.3).toFixed(1)}H${ax(r0).toFixed(1)}` +
+      `V${(ay(dec) + 0.3).toFixed(1)}H${ax(r1).toFixed(1)}Z`).join("");
+    s += `<path d="${d}" fill="var(--ink)" fill-opacity=".08" pointer-events="none"/>`;
+  }
+  for (let d = -90; d <= 30; d += 30) {
+    s += `<line x1="${DML}" y1="${ay(d).toFixed(1)}" x2="${DW - DMR}" y2="${ay(d).toFixed(1)}" stroke="var(--hair2)"/>` +
+      `<text x="${DML - 5}" y="${(ay(d) + 2.5).toFixed(1)}" text-anchor="end" style="${DFONT}">${d > 0 ? "+" : ""}${d}</text>`;
+  }
+  for (let h = 0; h <= 24; h += 3) {
+    s += `<line x1="${ax(h * 15).toFixed(1)}" y1="${DMT}" x2="${ax(h * 15).toFixed(1)}" y2="${DMT + DPH}" stroke="var(--hair2)"/>` +
+      `<text x="${ax(h * 15).toFixed(1)}" y="${DMT + DPH + 13}" text-anchor="middle" style="${DFONT}">${h}h</text>`;
+  }
+  const pts = cands.map((c, i) => ({ c, i })).filter(({ c }) => c.ra != null && c.dec != null);
+  // the rest first, so the top of the ranking draws on top
+  [...pts.filter((p) => p.i >= TOP_N), ...pts.filter((p) => p.i < TOP_N)].forEach(({ c, i }) => {
+    s += dot(ax(c.ra), ay(c.dec), i < TOP_N ? TOPCOL : RESTCOL,
+      candTip(c, i, `${toHMS(c.ra)} ${toDMS(c.dec)}`));
+  });
+  s += axisLabels("RA", "Dec") + "</svg>";
+  const sub = win
+    ? `Shaded: reaches airmass ${DIAG_AIRMASS} or better at Las Campanas in dark time, ${utHM(win[0])}-${utHM(win[1])} UT.`
+    : "no dark window computed for this night";
+  return card("Sky", sub, s, legend([
+    ["sw", TOPCOL, `top ${TOP_N} by rank`], ["sw", RESTCOL, "the rest"],
+    ...(win ? [["rg", null, `observable tonight (airmass ${DIAG_AIRMASS})`]] : [])]));
+}
+
+function magZPanel(cands) {
+  const pts = cands.map((c, i) => ({ c, i, zz: zOf(c) }))
+    .filter(({ c, zz }) => zz && zz.key !== "lc" && c.peak_mag != null && isFinite(c.peak_mag));
+  if (!pts.length) return card("Peak magnitude vs redshift", "no candidate with a measured z", "", "");
+  const zmax = Math.max(0.2, Math.ceil(Math.max(...pts.map((p) => p.zz.z)) * 10) / 10);
+  const mags = pts.map((p) => p.c.peak_mag);
+  const mlo = Math.floor(Math.min(...mags, SN_IA_PEAK_M + distMod(0.02))) - 0.5;
+  const mhi = Math.ceil(Math.max(...mags)) + 0.5;
+  const ax = (z) => DML + z / zmax * DPW;
+  const ay = (m) => DMT + (m - mlo) / (mhi - mlo) * DPH;   // bright at the top
+  let s = svgOpen("peak magnitude against redshift");
+  for (let m = Math.ceil(mlo); m <= mhi; m += 1) {
+    s += `<line x1="${DML}" y1="${ay(m).toFixed(1)}" x2="${DW - DMR}" y2="${ay(m).toFixed(1)}" stroke="var(--hair2)"/>` +
+      `<text x="${DML - 5}" y="${(ay(m) + 2.5).toFixed(1)}" text-anchor="end" style="${DFONT}">${m}</text>`;
+  }
+  const zstep = zmax > 0.3 ? 0.1 : 0.05;
+  for (let z = 0; z <= zmax + 1e-9; z += zstep) {
+    s += `<text x="${ax(z).toFixed(1)}" y="${DMT + DPH + 13}" text-anchor="middle" style="${DFONT}">${z.toFixed(2)}</text>`;
+  }
+  s += `<line x1="${DML}" y1="${DMT + DPH}" x2="${DW - DMR}" y2="${DMT + DPH}" stroke="var(--hair)"/>`;
+  // reference: a SN Ia at peak
+  let d = "", last = null;
+  for (let z = 0.01; z <= zmax + 1e-9; z += zmax / 80) {
+    const m = SN_IA_PEAK_M + distMod(z);
+    if (m < mlo || m > mhi) continue;
+    d += `${d ? "L" : "M"}${ax(z).toFixed(1)},${ay(m).toFixed(1)}`;
+    last = [ax(z), ay(m)];
+  }
+  if (d) s += `<path d="${d}" fill="none" stroke="var(--slate)" stroke-width="1.5" stroke-dasharray="6 4" pointer-events="none"/>`;
+  [...pts.filter((p) => p.i >= TOP_N), ...pts.filter((p) => p.i < TOP_N)].forEach(({ c, i, zz }) => {
+    const dm = c.peak_mag - (SN_IA_PEAK_M + distMod(zz.z));
+    s += dot(ax(zz.z), ay(c.peak_mag), i < TOP_N ? TOPCOL : RESTCOL,
+      candTip(c, i, `z ${zz.z.toFixed(3)} (${zz.key === "phot" ? "host photo-z" : "spec-z"}), peak ${c.peak_mag.toFixed(1)}, ${dm >= 0 ? "+" : ""}${dm.toFixed(1)} mag from a SN Ia at peak`));
+  });
+  s += axisLabels("z (measured)", "peak mag") + "</svg>";
+  return card("Peak magnitude vs redshift",
+    `The ${pts.length} with a measured z. A light-curve z is fitted as a SN Ia, so it would sit on the line by construction.`,
+    s, legend([["sw", TOPCOL, `top ${TOP_N} by rank`], ["sw", RESTCOL, "the rest"],
+      ["ln", null, `SN Ia at peak, M = ${SN_IA_PEAK_M} (no K-correction)`]]));
+}
+
+function renderDiagnostics() {
+  const n = night();
+  const cands = (n && n.candidates) || [];
+  $("diaggrid").innerHTML = cands.length
+    ? zPanel(cands) + magPanel(cands) + skyPanel(cands, n) + magZPanel(cands)
+    : '<div class="lc-note">no candidates for this night</div>';
 }
 
 // ===================================================================

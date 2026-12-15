@@ -375,6 +375,25 @@ def test_band_and_mag_kind_round_trip_and_validate(client):
     assert bad2.json()[0]["status"] == "error"
 
 
+def test_dashboard_names_who_a_sheet_target_is_for(client):
+    """The site shows a person's target under the program whose key sent it
+    in (CfA-Stubbs for the whole sheet), so the dashboard carries the person
+    too. Our own ranking's targets name nobody."""
+    r = client.post("/v1/targets", headers=STUBBS, json=[
+        _item("2025amlc", ra=58.766, dec=-49.2119, mag=22.8, band="g",
+              priority="P1", requested_by="Wenkai",
+              notes="group sheet: Unusually Blue Rubin TDE Candidate"),
+        _item("AT 2026akwc", ra=61.6962, dec=-47.7446, mag=22.6,
+              requested_by="tabletop_night"),
+        _item("plain", ra=59.0, dec=-45.0, mag=20.0)]).json()
+    assert all(x["status"] == "ok" for x in r)
+    d = client.get("/v1/dashboard?date=2026-12-15&instrument=LLAMAS",
+                   headers=STUBBS).json()
+    for rows in (d["queue_targets"], d["targets"]):
+        by = {t["name"]: t.get("requested_by") for t in rows}
+        assert by == {"2025amlc": "Wenkai", "AT 2026akwc": None, "plain": None}
+
+
 def test_etc_refuses_what_it_cannot_legitimately_size(client):
     """The curve is apparent-r, point-source. Returning a confident number for
     a g magnitude or a surface brightness is worse than refusing."""

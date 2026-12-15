@@ -78,6 +78,7 @@ a.objlink:hover{border-bottom-style:solid;}
 a.skylink{font-size:.68rem;color:var(--slate);text-decoration:none;margin-left:.15rem;}
 a.skylink:hover{text-decoration:underline;}
 .nominal{display:block;font-size:.68rem;color:var(--faint);font-family:var(--mono);}
+.reqby{display:block;font-size:.68rem;color:var(--faint);}
 .wflag{font-size:.72rem;white-space:nowrap;}
 .am{color:var(--faint);font-size:.72rem;}
 /* queue split by instrument */

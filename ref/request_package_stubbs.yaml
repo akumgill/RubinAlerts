@@ -80,14 +80,16 @@ calibrations_night:
     emission lines are what register the fibres against one another, and
     without that registration co-added spectra are blurred.
   - >-
-    A spectrum of a bright flux standard early in the night, used as the
-    continuum reference for flux normalisation.
+    A flux standard (``Flux Standard'' in the timeline), one of the Boyd et
+    al.\ HST white dwarfs, observed twice: near the zenith and again at
+    higher airmass. It sets the flux scale.
   - >-
-    Spectrophotometric standard stars as listed in the timeline. Each star is
-    observed TWICE, at deliberately different airmasses (the airmass range is
-    part of its timeline name); this is an atmospheric extinction measurement
-    and both visits are required for it to yield anything. Please do not drop
-    one of a pair if the night runs late --- drop a science target instead.
+    An extinction star (``Extinction Star'' in the timeline), a featureless
+    blackbody-like white dwarf, observed several times across the night from
+    high airmass to near the zenith and back. It measures the night's
+    atmospheric extinction. Each visit is tied to its airmass (the range is
+    part of its timeline name). Please keep these visits if the night runs
+    late --- drop a science target instead.
 
 timeline_intro: >-
   Listed in desired observing order. Please modify as necessary due to

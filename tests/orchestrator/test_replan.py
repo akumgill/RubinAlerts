@@ -135,7 +135,7 @@ def test_run_sheet_rows_order_standards_and_gui_names():
         "CD-34d241", "SN2026ajdq", "LTT1020", "WDFS0956-38", "AT2026ajis",
         "HILT600"]
     assert visits[1]["chile"] == "22:12" and visits[1]["latest"] == "03:40"
-    assert visits[3]["what"] == "WDFS leg, airmass 1.5-1.74"
+    assert visits[3]["what"] == "flux standard, airmass 1.5-1.74"
     assert visits[4]["acq"].startswith("faint") and visits[4]["note"]
     assert visits[4]["observe"] == "3 x 410 s"
     assert [b["gui"] for b in backups] == ["AT2026amjw"]

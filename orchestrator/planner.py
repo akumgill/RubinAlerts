@@ -1341,6 +1341,15 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         # no window at all (handled above) stays unschedulable.
         avail = (win_end - win_start).to(u.minute)
         if avail > 0 * u.minute and dur > avail:
+            if _asked(t):
+                # A request runs as given or not at all (Akum, Dec 15): no
+                # partial block (Plan B made 2026anie 3 x 890 s this way).
+                logger.warning(
+                    "MANDATORY request %s: window %.0f min, shorter than the "
+                    "%.0f min asked — not scheduled", t.name,
+                    avail.to_value(u.min), dur.to_value(u.min))
+                unschedulable_mandatory.append(t)
+                continue
             dur = avail
         transit = t.transit_time if t.transit_time is not None else win_start
         start = win_start if _is_warmup(t) else transit - dur / 2

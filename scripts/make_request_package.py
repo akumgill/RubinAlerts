@@ -163,10 +163,13 @@ def plan_to_night(plan: dict, queue: dict = None) -> dict:
          "detail": "Required for per-fibre wavelength registration. FAST 1 s "
                    "test, then SLOW, two per channel: blue, green, red; "
                    "30,000-60,000 ADU."},
-        {"what": ("Bright flux standard " + start_std + " (continuum reference)"
-                  if start_std else "Bright flux standard (continuum reference)"),
-         "detail": "Spectrum: 1x60s. Also the night's pointing check."},
     ]
+    # Only when the planner placed one (config.facility_standards; off since
+    # Dec 15, when the Boyd flux standard replaced LCO's bright ones).
+    if start_std:
+        pre.append({"what": "Bright flux standard " + start_std
+                    + " (continuum reference)",
+                    "detail": "Spectrum: 1x60s. Also the night's pointing check."})
     return {"date": plan.get("date"), "targets": targets, "pre_night": pre}
 
 

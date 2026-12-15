@@ -260,7 +260,7 @@ def build_rows(plan: dict, notes: dict = None) -> tuple:
         # a target a person asked for (the plan names who): their exposure is
         # never shortened, and the row says whose it is
         asked = "requested_by" in e
-        what = {"wdfs": (f"{'WDFS leg' if _is_wdfs(name) else 'extinction star'}"
+        what = {"wdfs": (f"{'flux standard' if _is_wdfs(name) else 'extinction star'}"
                          f", airmass {_bin_text(name)}") if b else "",
                 "warm-up": "warm-up (SN Ia)",
                 "science": f"science {e.get('tier') or ''}".strip()}[kind]

@@ -439,7 +439,14 @@ def _target_block(r: dict) -> list:
         # document the observer acts on.
         band = str(r.get("band") or "V")
         label = "Gaia G" if band == "G" else f"{band} mag"
-        head = (f"Spectroscopic Standard Star {_tex_escape(r['name'])}"
+        # Tonight's roles (Chris Stubbs, 2026-12-15): a Boyd HST white
+        # dwarf (WDFS...) is the flux standard; any other airmass-binned star
+        # is the extinction star; the rest are the classic bright standards.
+        nm = str(r['name'])
+        role = ("Flux Standard" if nm.upper().startswith("WDFS")
+                else "Extinction Star" if "@am" in nm
+                else "Spectroscopic Standard Star")
+        head = (f"{role} {_tex_escape(nm)}"
                 + (f" ({label} = {float(mag):g})" if mag is not None else ""))
     else:
         head = f"{_tex_escape(r['name'])} {_priority_phrase(r.get('priority'))}{mag_s}"

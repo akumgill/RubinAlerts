@@ -180,3 +180,27 @@ def test_moon_steers_a_faint_request_without_stretching_it():
         assert e.moon_factor == 1.0
         assert e.n_exp * e.exp_sec == 20 * 60
         assert float(e.padding_minutes) == 0.0
+
+
+def test_reserved_request_is_never_cut_to_fit_its_window():
+    """A reserved request whose window is shorter than its visit is left
+    out, not shortened (Plan B, Dec 15: 2026anie came out 3 x 890 s for the
+    3 x 900 s asked). Our own reserved target is still capped to its window,
+    as before."""
+    ev, mo = calculate_twilight(DATE)
+    cfg = LLAMASConfig()
+
+    def held(name, kw):
+        return Target(name=name, ra_deg=58.766, dec_deg=-49.2119, mag=19.0,
+                      exposure_minutes=45.0, mandatory=True,
+                      keywords=["mandatory"] + kw, moon_constraint="any",
+                      notes="held a slot [UT 05:00-05:40]")
+
+    for kw, expect in ((["asked_exposure"], False), ([], True)):
+        t = held("HELD", kw)
+        plan = create_schedule(compute_observability([t], ev, mo, cfg), ev,
+                               mo, moon_phase="grey", config=cfg)
+        got = [e for e in plan.scheduled if e.target.name == "HELD"]
+        assert bool(got) is expect
+        if not expect:
+            assert any(x.name == "HELD" for x in plan.unschedulable_mandatory)

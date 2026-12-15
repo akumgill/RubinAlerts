@@ -72,7 +72,7 @@ def test_shorten_exposure_is_the_run_sheets_rule():
     nothing can be dropped or it saves under 2 min)."""
     from scripts.run_sheet import shortest_exposure
     assert shortest_exposure is snr_etc.shorten_exposure
-    assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.7)
+    assert snr_etc.shorten_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.9)
     # one frame can never be cut
     assert snr_etc.shorten_exposure("warm-up", 17.6, 1, 600) == ("no", 0.0)
     assert snr_etc.shorten_exposure("science", 22.6, 3, 250) == ("no", 0.0)
@@ -86,3 +86,13 @@ def test_shorten_exposure_is_the_run_sheets_rule():
     assert int(per.rstrip(" s")) == 600
     got, _ = snr_etc.shorten_exposure("science", 18.0, 4, 30)
     assert got == "no" or int(got.split(" x ")[0]) * 30 >= 180
+
+
+def test_shorten_reserve_uses_the_planners_readout():
+    """One SLOW readout figure: the planner charges it per extra frame and
+    the reserve credits it per dropped frame (2 x (200 + 67) s = 8.9 min)."""
+    from orchestrator.config import LLAMAS_CONFIG, LLAMASConfig
+    assert LLAMASConfig().readout_seconds == snr_etc.SLOW_READOUT_SEC == 67.0
+    assert LLAMAS_CONFIG.readout_seconds == snr_etc.SLOW_READOUT_SEC
+    _, saved = snr_etc.shorten_exposure("warm-up", 17.6, 3, 200)
+    assert saved == round(2 * (200 + LLAMAS_CONFIG.readout_seconds) / 60.0, 1)

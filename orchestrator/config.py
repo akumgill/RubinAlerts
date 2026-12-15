@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from astropy.coordinates import EarthLocation
 import astropy.units as u
 
+from core.snr_etc import SLOW_READOUT_SEC
+
 logger = logging.getLogger(__name__)
 
 
@@ -205,7 +207,9 @@ class LLAMASConfig:
     # gaps and is taken to cover ONE readout; each further sub-exposure adds
     # ``readout_seconds``. That may double-count if the calibration already
     # held all the reads, so the extra is an upper bound. 0 turns it off.
-    readout_seconds: float = 67.0
+    # The 67 s itself is core.snr_etc.SLOW_READOUT_SEC, which the run sheet's
+    # "Shorten to" reserve also uses.
+    readout_seconds: float = SLOW_READOUT_SEC
 
     @property
     def visit_overhead_minutes(self) -> float:

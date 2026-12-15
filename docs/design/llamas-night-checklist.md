@@ -147,7 +147,7 @@ marked **ASK** are open questions for LCO (maginst@lco.cl, llamas@lco.cl).
    one at a time, down to their "Shorten to" count on the run sheet. Keep the
    frame time as planned: each dropped frame saves its exposure plus a ~1 min
    SLOW readout. The count is the fewest frames that still give twice what
-   the S/N calculator asks, at least 3 min (about 43 min of reserve on Dec 15).
+   the S/N calculator asks, at least 3 min (about 45 min of reserve on Dec 15).
    Never shorten a faint target (marked "no") or a WDFS leg.
 
 **Test (FAST) exposures.** Neither the manual nor the training gives

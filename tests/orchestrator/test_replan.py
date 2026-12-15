@@ -172,8 +172,8 @@ def test_run_sheet_shorten_column_only_on_bright_targets():
     standards '--', and the header gives the reserve, readouts included."""
     from scripts.run_sheet import (shortest_exposure, build_rows, _header,
                                    RULES)
-    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.7)
-    assert shortest_exposure("science", 21.2, 3, 200) == ("2 x 200 s", 4.3)
+    assert shortest_exposure("warm-up", 17.6, 3, 200) == ("1 x 200 s", 8.9)
+    assert shortest_exposure("science", 21.2, 3, 200) == ("2 x 200 s", 4.5)
     assert shortest_exposure("science", 22.6, 3, 250) == ("no", 0.0)
     # twice the calculator needs all three frames: nothing to drop
     assert shortest_exposure("science", 21.4, 3, 200)[0] == "no"

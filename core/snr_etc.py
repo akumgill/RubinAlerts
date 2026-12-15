@@ -99,9 +99,9 @@ def split_exposure(net_minutes, sub_exposure_sec=DEFAULT_SUB_EXPOSURE_SEC):
 
 # The 10-min exposure floor is padding on a bright target: the S/N calculator
 # asks for far less. Running late, the driver may cut a bright target back,
-# but only by DROPPING FRAMES, never by changing the frame time: each SLOW
-# readout costs about a minute, so a dropped frame saves its exposure plus a
-# readout, and the frame time stays what the run sheet and the headers say.
+# but only by DROPPING FRAMES, never by changing the frame time: a dropped
+# frame saves its exposure plus one SLOW readout (SLOW_READOUT_SEC below),
+# and the frame time stays what the run sheet and the headers say.
 # The floor is the fewest frames that still give twice the calculator's time
 # (S/N ~14 per binned element in dark time, ~12 under the grey moon), at
 # least 3 min and at least one frame. A cut that saves under 2 min is not
@@ -110,8 +110,12 @@ def split_exposure(net_minutes, sub_exposure_sec=DEFAULT_SUB_EXPOSURE_SEC):
 SHORTEN_ETC_FACTOR = 2.0
 SHORTEN_MIN_MINUTES = 3.0
 SHORTEN_MIN_SAVING = 2.0
-SLOW_READOUT_SEC = 60.0         # LLAMAS SLOW readout: 50 s measured, the
-                                # manual says ~1 min, the GUI estimates 67 s
+# One LLAMAS SLOW readout: the GUI's own 67 s (manual v1.1.0, "t_read 67.0").
+# The planner's LLAMASConfig.readout_seconds takes its default from here, so
+# the plan and the late-running reserve use one figure. It lives in this light
+# module, not in orchestrator.config, because that one imports astropy and
+# this module must import on prod without it (core/__init__).
+SLOW_READOUT_SEC = 67.0
 
 
 def shorten_exposure(kind, mag, n_exp, exp_sec):

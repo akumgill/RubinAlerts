@@ -761,6 +761,12 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
     amas and ameh to 2 x 200 s (4.3 min each), allh still "no"; reserve 43
     min (was 36, which counted no readouts). Same function feeds the site's
     plan table (core.snr_etc.shorten_exposure). 620 passed.
+  - The 60 s was a second readout figure next to the planner's
+    `LLAMASConfig.readout_seconds` (67 s, the GUI's). Now one figure:
+    `core.snr_etc.SLOW_READOUT_SEC = 67.0`, and the config's default is that
+    constant (it lives in the light module because orchestrator.config
+    imports astropy, which the prod import test can't load from core).
+    Dec 15: 8.9 and 4.5 min per target, reserve about 45 min.
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

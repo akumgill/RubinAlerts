@@ -1160,6 +1160,10 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   plan{1,2}_preview.json updated. Extinction star 3 x 30 s reads S/N ~18
   per element; Chris sized 90 s as one exposure (~27); 1 x 200 s would read
   ~40 in less wall time (one read) but no CR triplet. Asked Akum, not changed.
+- **Prod restaged with akll 3 x 500 s (Akum, ~20:40 UT). FROZEN for the
+  night.** Prod's run sheet visit table is identical to the plan 1 packet's;
+  against RunSheet_plan1_local.md only the 3 known lines differ (no
+  adpo/eqf backup rows, no anie warning: never imported on prod).
 
 ## 2026-09-08 — Yize's real plans as ground truth: overhead, half nights, blocks, urgency, sheet schema
 

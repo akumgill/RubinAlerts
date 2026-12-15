@@ -200,23 +200,27 @@ def test_run_sheet_shows_snr_and_no_shorten_column():
 
 def test_run_sheet_snaps_our_frames_to_the_standard_times():
     """Dec 15 (Chris: "consolidate to 3-4 standard exposure times", one dark
-    stack each; Akum: 30, 150, 500, 1200 s). Our visits are snapped to those
-    times at the least shutter-plus-readout cost, never under three frames
-    nor more than 5% short; a request keeps what was asked; the timeline is
-    re-timed and the header lists the frame times for the darks."""
+    stack each: 30, 200, 500, 1200 s). Our visits are snapped to those times
+    at the least shutter-plus-readout cost, never under three frames and
+    keeping 97% of the planner's split's S/N with read noise counted (so six
+    150 s frames would not pass for three of 290 s); a request keeps what was
+    asked; the timeline is re-timed and the header lists the frame times."""
     from scripts.run_sheet import (standard_frames, snap_frames, build_rows,
                                    _header, acquisition_note, RULES)
-    assert standard_frames(3, 200) == (4, 150)
-    assert standard_frames(3, 290) == (6, 150)
-    assert standard_frames(3, 510) == (3, 500)      # 2% short: S/N 29.7
-    assert standard_frames(3, 140) == (3, 150)
+    assert standard_frames(3, 200) == (3, 200)
+    assert standard_frames(3, 290) == (5, 200)
+    assert standard_frames(3, 230) == (4, 200)
+    assert standard_frames(3, 510) == (3, 500)      # 2% short: S/N x0.99
+    assert standard_frames(3, 140) == (3, 200)
     assert standard_frames(3, 30) == (3, 30)
     assert standard_frames(3, 750) == (5, 500)
+    # read noise: six 150 s frames carry less S/N than three of 290 s
+    assert standard_frames(3, 290, times=(150, 1200)) == (7, 150)
     plan = {"tz_offset": "UTC-3", "twilight_start": "01:12",
             "twilight_end": "08:03", "warnings": [],
             "timeline": [
                 {"utc": "01:12-01:31", "target": "SN A", "tier": "P1",
-                 "mag": 18.8, "n_exp": 3, "exp_sec": 200,
+                 "mag": 18.8, "n_exp": 3, "exp_sec": 230,
                  "latest_start": "04:36"},
                 {"utc": "01:31-02:21", "target": "2025amlc", "tier": "P1",
                  "mag": 22.8, "n_exp": 3, "exp_sec": 900,
@@ -228,19 +232,19 @@ def test_run_sheet_snaps_our_frames_to_the_standard_times():
                           "n_exp": 3, "exp_sec": 290, "latest_start": "07:00"}]}
     out = snap_frames(plan)
     a, amlc, bb = out["timeline"]
-    assert (a["n_exp"], a["exp_sec"]) == (4, 150)
-    assert a["utc"] == "01:12-01:32" and a["latest_start"] == "04:35"
+    assert (a["n_exp"], a["exp_sec"]) == (4, 200)
+    assert a["utc"] == "01:12-01:34" and a["latest_start"] == "04:33"
     # the request keeps its frames and follows on when the one before ends
     assert (amlc["n_exp"], amlc["exp_sec"]) == (3, 900)
-    assert amlc["utc"] == "01:32-02:22"
+    assert amlc["utc"] == "01:34-02:24"
     assert bb["utc"] == "02:30-02:41"
-    assert (out["overflow"][0]["n_exp"], out["overflow"][0]["exp_sec"]) == (6, 150)
+    assert (out["overflow"][0]["n_exp"], out["overflow"][0]["exp_sec"]) == (5, 200)
     assert out["overflow"][0]["latest_start"] == "06:56"
-    assert out["frame_times"] == {"visits": [30.0, 150.0, 900.0],
+    assert out["frame_times"] == {"visits": [30.0, 200.0, 900.0],
                                   "backups_only": []}
     assert plan["timeline"][0]["n_exp"] == 3          # the input is untouched
     head = " ".join(_header(out, "2026-12-15", build_rows(out)[0]))
-    assert "Frame times tonight: 30, 150, 900 s" in head
+    assert "Frame times tonight: 30, 200, 900 s" in head
     # Chris: SLOW readout for every frame, no FAST acquisition looks
     assert "FAST" not in acquisition_note("science", 19.0)
     assert "No FAST acquisition frames" in RULES[0]

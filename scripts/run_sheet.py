@@ -102,23 +102,40 @@ from core.snr_etc import (SLOW_READOUT_SEC, TARGET_SNR_ELEMENT,  # noqa: E402
                           element_snr, star_element_snr)
 
 # Standard frame times (Chris, Dec 15: "consolidate to 3-4 standard exposure
-# times", since LCO wants a stack of darks for each; Akum picked 30, 150, 500
-# and 1200 s). The planner splits a visit into equal frames of any length, so
-# our visits are snapped to these here; a request keeps what was asked.
-FRAME_TIMES = (30, 150, 500, 1200)
-# a snapped visit may come up this much short in time (S/N x0.975)
-FRAME_SHORTFALL = 0.05
+# times", since LCO wants a stack of darks for each). The planner splits a
+# visit into equal frames of any length, so our visits are snapped to these
+# here; a request keeps what was asked. 200 s, not 150: it is the planner's
+# 10-min floor frame (3 x 200 s), and every extra frame adds read noise.
+FRAME_TIMES = (30, 200, 500, 1200)
+# Read noise per frame against the sky, from Chris's llamas-etc (green
+# channel, per fibre per resolution element): ESO dark sky through the
+# measured throughput gives 0.146 e-/s; RON 2.46 e- over 3 pixels gives
+# 18.2 e-^2 a frame, the sky of ~2 min. In the ETC's noise model the S/N of
+# n frames of t seconds goes as n t / sqrt(sky n t + n read), whatever the
+# source, so a split can be compared with the planner's own.
+ETC_SKY_E_PER_S = 0.146
+ETC_READ_VAR = 18.2
+# a snapped visit keeps at least this fraction of the planner's split's S/N
+FRAME_MIN_SNR_RATIO = 0.97
+
+
+def _split_quality(n, t) -> float:
+    total = float(n) * float(t)
+    return total / math.sqrt(ETC_SKY_E_PER_S * total + n * ETC_READ_VAR)
 
 
 def standard_frames(n_exp, exp_sec, times=FRAME_TIMES) -> tuple:
-    """(n, t): frames of a standard time ``t`` covering n_exp x exp_sec (less
-    FRAME_SHORTFALL) in the least shutter-plus-readout time, never fewer
-    frames than planned (up to the CR-rejection three)."""
-    total = float(n_exp) * float(exp_sec)
+    """(n, t): frames of a standard time ``t`` in the least shutter-plus-
+    readout time that keep FRAME_MIN_SNR_RATIO of the S/N of n_exp x exp_sec
+    (read noise counted), never fewer frames than planned (up to the
+    CR-rejection three)."""
+    goal = FRAME_MIN_SNR_RATIO * _split_quality(n_exp, exp_sec)
     min_n = min(int(n_exp), 3)
     best = None
     for t in times:
-        n = max(min_n, math.ceil(total * (1 - FRAME_SHORTFALL) / t - 1e-9))
+        n = min_n
+        while _split_quality(n, t) < goal and n < 40:
+            n += 1
         cost = n * (t + SLOW_READOUT_SEC)
         if best is None or cost < best[0]:
             best = (cost, n, t)

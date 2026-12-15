@@ -1051,10 +1051,18 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   slow readouts for all images". The planner splits a visit into equal
   frames of any length (Plan A had 30/140/200/230/290/490/500/510/1200 s).
   `run_sheet.snap_frames` (packet and run sheet, client side, no push) snaps
-  our visits and backups to 30/150/500/1200 s (Akum's set less 60 s: the
-  bright standards are off), least shutter+readout, >= 3 frames, <= 5% short;
+  our visits and backups to 30/200/500/1200 s, least shutter+readout, >= 3
+  frames, keeping 97% of the planner's split's S/N with read noise counted;
   requests keep their frames; the timeline is re-timed (Plan A still ends
-  08:00, every latest start held). The header lists the frame times for the
+  08:00, BB leg 3 starts 3 min late). First try was Akum's 150 s set; Akum
+  was surprised at many short frames, rightly: in Chris's llamas-etc one
+  frame's read noise (2.46 e- over 3 px, 18.2 e-^2 per fibre per element)
+  equals ~2 min of dark sky (0.146 e-/s), so 6x150 s gave less S/N than the
+  planner's 3x290 s; holding S/N, 150 s cost +24 min, 200 s +7 min.
+  Also found: llamas-etc's noise is sqrt(N (sky + detector)), with no
+  source photon noise. With it (3-fibre optimal aperture at 0.8"), its S/N
+  30 is really ~18 at r 19, ~20 at r 20, ~23 at r 21; our SNe are ~18-23
+  per element, not 30. Raised with Chris; exposures not changed. The header lists the frame times for the
   darks; 900 s only for backup 2026anie. Acquisition column and rule 1: no
   FAST frames, check the target in the first SLOW frame. The site's plan
   table still shows the planner's split.

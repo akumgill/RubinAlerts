@@ -960,6 +960,13 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   side 47 deg from the moon, the faint one a hair higher; airmass alone
   takes it first, the moon takes the bright one first; neither exposure
   changes. Tonight's local plan identical. 642 passed, 4 skipped.
+- **A request runs as given or not at all (Akum).** No shortening for
+  room, no moon stretch, and now no padding: the gap fill and the
+  end-of-night stretch left a request's frames alone only by accident (the
+  test's last request came out 3x500 s for 3x400 s asked). Both skip
+  `asked_exposure` targets; the gap stays idle. So no 3x300 s for 2026anie:
+  it is a backup at 3x900 s, or a held slot at 3x900 s at the costs above.
+  Tonight's plan identical (2025amlc 4x1200 s). 642 passed, 4 skipped.
 - **Our rows for the group sheet** (Chris: so people see we have a plan):
   nights/dec15_cuts_stage/sheet_rows_ours.tsv, tab-separated in the tab's
   column order, for Akum to paste. No Sheets editor connector here.

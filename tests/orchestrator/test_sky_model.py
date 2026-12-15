@@ -155,7 +155,8 @@ def test_moon_steers_a_faint_request_without_stretching_it():
     Two P2 requests side by side, 47 deg from a 38% moon at the start of
     the night: the faint one sits a hair higher, so on airmass alone it goes
     first. With the moon it waits and the bright one takes the moonlit
-    slot. Neither exposure changes."""
+    slot. Neither exposure changes, and the end-of-night stretch does not
+    pad the last one (a request runs as given or not at all)."""
     ev, mo = calculate_twilight(DATE)
 
     def req(name, ra, mag):
@@ -175,7 +176,7 @@ def test_moon_steers_a_faint_request_without_stretching_it():
     assert order[0].target.name == "FAINT"          # airmass alone
     order, by = first(LLAMASConfig(reorder_for_airmass=False))
     assert order[0].target.name == "BRIGHT"         # the moon decides
-    for e in by.values():      # as asked; only the end-of-night padding adds
+    for e in by.values():      # exactly as asked: no moon, no padding
         assert e.moon_factor == 1.0
-        assert (e.n_exp * e.exp_sec / 60 - float(e.padding_minutes)
-                == pytest.approx(20.0, abs=0.1))
+        assert e.n_exp * e.exp_sec == 20 * 60
+        assert float(e.padding_minutes) == 0.0

@@ -1602,7 +1602,10 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
                         next_ws = t.window_start
 
             proposed_end = current + dur
-            if next_ws is not None and next_ws > proposed_end:
+            # A request runs at the exposure it was given or not at all
+            # (Akum, Dec 15): the gap is left idle rather than stretch it.
+            if (next_ws is not None and next_ws > proposed_end
+                    and not _asked(best)):
                 gap_min = (next_ws - proposed_end).to(u.minute).value
                 if 0 < gap_min <= config.gap_fill_max_minutes:
                     extended_end = next_ws
@@ -1680,7 +1683,8 @@ def create_schedule(targets: List[Target], evening: Time, morning: Time,
         entry = scheduled_entries[-1]
         t = entry.target
         end_gap_min = (morning - entry.end).to(u.minute).value
-        if end_gap_min > config.gap_fill_max_minutes:
+        # never a request's exposure (see the gap fill above)
+        if end_gap_min > config.gap_fill_max_minutes and not _asked(t):
             new_end = min(
                 morning,
                 entry.end + min(end_gap_min, 5.0) * u.minute,

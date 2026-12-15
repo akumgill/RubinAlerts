@@ -1062,7 +1062,15 @@ Plan + to-dos doc for Chris: https://claude.ai/artifact/4PZBoBWdKobsgC3cGNfaXm
   Also found: llamas-etc's noise is sqrt(N (sky + detector)), with no
   source photon noise. With it (3-fibre optimal aperture at 0.8"), its S/N
   30 is really ~18 at r 19, ~20 at r 20, ~23 at r 21; our SNe are ~18-23
-  per element, not 30. Raised with Chris; exposures not changed. The header lists the frame times for the
+  per element, not 30. Raised with Chris; exposures not changed.
+- **Darks taken at 30, 200, 500, 1200 s (Akum, Dec 15 afternoon): every
+  frame tonight must be one of those.** snap_frames already holds our
+  visits to them; a request at another time (2026anie, 3x900 s) is dropped
+  from the backups (as asked or not at all) and flagged if a re-plan
+  schedules one. Re-plan path dry-run on the local server (from 03:30): all
+  frames standard, anie out. The catalogue went up through LCO's portal;
+  the GUI reads /home/llamas-admin/images/catalogs on llamas1, so check it
+  in the Catalog tab at the start of the night. The header lists the frame times for the
   darks; 900 s only for backup 2026anie. Acquisition column and rule 1: no
   FAST frames, check the target in the first SLOW frame. The site's plan
   table still shows the planner's split.

@@ -102,7 +102,8 @@ from core.snr_etc import (SLOW_READOUT_SEC, TARGET_SNR_ELEMENT,  # noqa: E402
                           element_snr, star_element_snr)
 
 # Standard frame times (Chris, Dec 15: "consolidate to 3-4 standard exposure
-# times", since LCO wants a stack of darks for each). The planner splits a
+# times", since LCO wants a stack of darks for each; Akum took darks at
+# exactly these on Dec 15, so no frame may use another time). The planner splits a
 # visit into equal frames of any length, so our visits are snapped to these
 # here; a request keeps what was asked. 200 s, not 150: it is the planner's
 # 10-min floor frame (3 x 200 s), and every extra frame adds read noise.
@@ -208,6 +209,24 @@ def snap_frames(plan: dict) -> dict:
         if late > 0.5:
             warnings.append(f"With standard frames the night runs {late:.0f} "
                             f"min past {end} UT: drop the last science target.")
+    # a request runs as asked or not at all (Akum, Dec 15): one whose frame
+    # time has no darks is not a backup, and is flagged if scheduled
+    for e in plan.get("timeline") or []:
+        if ("requested_by" in e and e.get("exp_sec")
+                and float(e["exp_sec"]) not in FRAME_TIMES):
+            warnings.append(f"{e['target']}: {e['n_exp']} x {e['exp_sec']:g} s as "
+                            "asked, but there are no darks at that time.")
+    kept, dropped = [], []
+    for o in plan.get("overflow") or []:
+        if ("requested_by" in o and o.get("exp_sec")
+                and float(o["exp_sec"]) not in FRAME_TIMES):
+            dropped.append(f"{o['target']} ({o['n_exp']} x {o['exp_sec']:g} s)")
+        else:
+            kept.append(o)
+    if dropped:
+        plan["overflow"] = kept
+        warnings.append("Not a backup tonight, no darks at the time asked: "
+                        + ", ".join(dropped) + ".")
     for o in plan.get("overflow") or []:
         delta = _snap_entry(o) / 60.0
         if delta and o.get("latest_start"):

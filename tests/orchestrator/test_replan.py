@@ -248,6 +248,15 @@ def test_run_sheet_snaps_our_frames_to_the_standard_times():
     # Chris: SLOW readout for every frame, no FAST acquisition looks
     assert "FAST" not in acquisition_note("science", 19.0)
     assert "No FAST acquisition frames" in RULES[0]
+    # a request at a frame time with no darks is dropped from the backups
+    # (as asked or not at all) and flagged if scheduled
+    odd = dict(plan, overflow=plan["overflow"] + [
+        {"target": "2026anie", "tier": "P4", "mag": 19.0, "n_exp": 3,
+         "exp_sec": 900, "requested_by": "Conor"}])
+    got = snap_frames(odd)
+    assert [o["target"] for o in got["overflow"]] == ["SN B"]
+    assert any("2026anie (3 x 900 s)" in w for w in got["warnings"])
+    assert any("2025amlc: 3 x 900 s as asked" in w for w in got["warnings"])
     # running late past a latest start is flagged
     tight = dict(plan, timeline=[dict(plan["timeline"][0], utc="01:12-02:40"),
                                  dict(plan["timeline"][2])])
